@@ -102,6 +102,7 @@ TEST_CASE("正式服务缺失配置采用默认值并可正常停止", "[service
   const auto& result = process.Wait(Deadline());
   RequireSuccess(result);
   REQUIRE(result.output.find("config/config.yaml") != std::string::npos);
+  REQUIRE(result.output.find("receive_mode=standard") != std::string::npos);
   REQUIRE(result.output.find("5555") != std::string::npos);
   CheckEmptyRun(process);
   process.RemoveDirectory();
@@ -110,6 +111,7 @@ TEST_CASE("正式服务缺失配置采用默认值并可正常停止", "[service
 TEST_CASE("正式服务拒绝配置错误且尚未启动阶段", "[service][lifecycle]") {
   ProcessHarness process(QBOOK_EXECUTABLE);
   SECTION("YAML语法错误") { process.WriteConfig("feed_endpoint: [\n"); }
+  SECTION("未知接收模式") { process.WriteConfig("receive_mode: automatic\n"); }
   SECTION("零容量") { process.WriteConfig("feed_queue_capacity: 0\n"); }
   SECTION("字段类型错误") { process.WriteConfig("l2: 1\n"); }
   SECTION("配置路径是目录") {

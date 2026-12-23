@@ -9,6 +9,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <immintrin.h>
 #include <limits>
 #include <ratio>
 #include <stdexcept>
@@ -61,8 +62,10 @@ void Reject(Metrics& metrics, const char* reason) {
 }
 }  // namespace
 
-FeedThread::FeedThread(std::string endpoint, BookMode mode, FeedQueue& output)
-    : endpoint_(std::move(endpoint)), mode_(mode), feed_queue_(output) {}
+FeedThread::FeedThread(std::string endpoint, BookMode mode, FeedQueue& output,
+                       ReceiveMode receive_mode)
+    : endpoint_(std::move(endpoint)), mode_(mode), feed_queue_(output),
+      receive_mode_(receive_mode) {}
 
 void FeedThread::Connect(zmq::socket_t& sub) {
   sub.set(zmq::sockopt::rcvtimeo, static_cast<int>(kReceiveTimeout.count()));
@@ -73,6 +76,12 @@ void FeedThread::Connect(zmq::socket_t& sub) {
 
 bool FeedThread::Receive(zmq::socket_t& sub, zmq::message_t& message) {
   try {
+    // 空读后回到外层检查停止和故障。多段消息仍由原循环排到末段。
+    if (receive_mode_ == ReceiveMode::LowLatency) {
+      if (sub.recv(message, zmq::recv_flags::dontwait)) return true;
+      _mm_pause();
+      return false;
+    }
     // 零字节帧也已收到，optional 的存在性区分它与超时。
     return sub.recv(message, zmq::recv_flags::none).has_value();
   } catch (const zmq::error_t& error) {
@@ -110,6 +119,15 @@ void FeedThread::Consume(std::span<const std::byte> bytes, std::int64_t recv_ns,
 void FeedThread::Run(Metrics& metrics, std::stop_token stop, const RunControl& control) {
   if (stop.stop_requested() || control.Failed()) return;
   zmq::context_t context(1);
+  if (receive_mode_ == ReceiveMode::LowLatency) {
+    // 必须在创建首个 socket、启动 I/O 线程前设置。不可静默退化成仅 Feed 自旋。
+#ifdef ZMQ_QBOOK_LOW_LATENCY
+    if (zmq_ctx_set(context.handle(), ZMQ_QBOOK_LOW_LATENCY, 1) != 0)
+      throw zmq::error_t();
+#else
+    throw std::runtime_error("当前实验库不支持 low_latency");
+#endif
+  }
   zmq::socket_t sub(context, zmq::socket_type::sub);
   Connect(sub);
   spdlog::info("feed_connected Feed 接收资源已初始化：{}", endpoint_);

@@ -245,7 +245,7 @@ classDiagram
 
 **3. 模块核心设计思路。** 文件配置转成强类型 Config；main 组装并启动工作线程；普通停止使用各 `std::jthread` 的 stop_token，致命失败使用独立的 RunControl 故障标志。二者分开，否则一个全局停止位会让 Writer 在 Book 排空前提前退出。
 
-**4. 内部类与组件的划分及其理由。** Config 只存参数，LoadConfig/ValidateConfig 是配套自由函数；RunControl 只保存首个致命故障，不做通用调度框架；main/RunService 负责组装与 join。Feed 接收检查超时为 100 ms，Book 空队列使用 PAUSE 轮询，Writer 空队列休眠 100 µs，满队列退避 50 µs。当前这些策略不增加用户调参入口。
+**4. 内部类与组件的划分及其理由。** Config 只存参数，LoadConfig/ValidateConfig 是配套自由函数；RunControl 只保存首个致命故障，不做通用调度框架；main/RunService 负责组装与 join。Feed 标准模式接收检查超时为 100 ms，低延迟模式使用非阻塞轮询，Book 空队列使用 PAUSE 轮询，Writer 空队列休眠 100 µs，满队列退避 50 µs。接收方式由 receive_mode 选择，各等待时长仍为内部常量。
 
 **5. 模块对外接口。** `Config LoadConfig(const std::filesystem::path&)`、`void ValidateConfig(const Config&)`、`int RunService(const Config&)`；程序无业务命令行参数，从仓库根目录的 `config/config.yaml` 读取配置。主进程返回 0 表示正常结束，非零表示启动或运行失败。
 
@@ -267,6 +267,7 @@ classDiagram
 
 | 成员 | 类型与初始值 | 使用者与理由 |
 |---|---|---|
+| receive_mode | `ReceiveMode`，`Standard` | 只接受字符串 `standard` 或 `low_latency`，启动时选择 Feed 的接收方式。 |
 | feed_endpoint | `std::string`，`tcp://127.0.0.1:5555` | Feed 连接外部发布端；不假定作者的 Docker 主机名可用。 |
 | l2 | `bool`，false | main 转为 BookMode；不作为可动态改变的共享开关。 |
 | feed_queue_capacity | `std::size_t`，16384 | FeedQueue 的最小请求容量；日志同时给出实际容量。 |
@@ -279,7 +280,7 @@ classDiagram
 
 **6. 数据容器、索引的技术选型与取舍。** 固定字段结构比通用字符串 map 更容易检查类型和发现拼写错误；代价是新增配置项需同步字段、解析和文档。YAML 沿用 fkYAML 头文件解析；不自行编写复杂配置语言。
 
-**YAML 文件表示。** 使用上表九个同名 snake_case 平坦键，两个周期均为整数毫秒。
+**YAML 文件表示。** 使用上表十个同名 snake_case 平坦键，两个周期均为整数毫秒。
 允许部分键和空映射 `{}`，缺项保留默认。根必须是单个映射文档，键必须为字符串；
 空文档、多个文档、未知键、重复键及显式 null 均拒绝。
 字符串、布尔与整数严格区分，容量 `"3"`、`3.0`、`l2: 0` 等不作隐式转换。
@@ -435,9 +436,12 @@ DecodeError ValidateEvent(const qlib::feed_event& event) noexcept;
 |---|---|---|
 | `endpoint_` | `std::string` | 拥有连接地址的副本，避免借用临时字符串。 |
 | `mode_` | `BookMode` | 保存本次固定模式，明确区分逐笔与 L2。 |
+| `receive_mode_` | `ReceiveMode` | 决定接收线程和本地 ZeroMQ I/O 线程的等待方式。 |
 | `feed_queue_` | `FeedQueue&` | 借用输出队列，不管理其内存和销毁。 |
 
-接收超时 `kReceiveTimeout = 100ms` 和满队列退避 `kQueueRetryPause = 50us` 是本版有名的内部策略常量，不新增用户配置项。前者让接收循环定期检查停止，后者避免满队列时持续占满 CPU；实际等待可能因操作系统调度更长。这些数值不构成延迟或停止时限承诺。
+低延迟模式在首个 SUB 创建前开启本地 context 的 V3 选项。Feed 以 DONTWAIT 非阻塞读取，暂时无数据时执行 PAUSE，再检查停止与失败。接收端 I/O 线程轮询 epoll，符合条件的单条 TCP 连接在握手后可主动试读。单管道读空时观察发布游标，最多跳过 127 次连续空读的控制信箱检查。多管道及多段消息使用原有公平队列读取逻辑。该选择不更改发布协议、监控 context 或下游线程策略。启动失败不得静默切换模式。
+
+标准模式接收超时 `kReceiveTimeout = 100ms` 和满队列退避 `kQueueRetryPause = 50us` 是本版有名的内部策略常量，不新增用户配置项。前者让接收循环定期检查停止，后者避免满队列时持续占满 CPU；实际等待可能因操作系统调度更长。这些数值不构成延迟或停止时限承诺。
 
 **6. 数据容器、索引的技术选型与取舍。** 一个接收循环只有一个输出方向，选用固定容量 SPSC 队列即可，不需要多个生产者共用的队列或额外消息缓存。当前 qlib 在队列满时不会移动传入对象，因此可以对同一个事件安全重试；入队成功后不得再次发送这个已移动对象。队列容量向上取 2 的幂且全部槽位可用，容量的取整和字节数越界必须已由配置模块检查。
 
@@ -448,7 +452,8 @@ DecodeError ValidateEvent(const qlib::feed_event& event) noexcept;
 ```cpp
 class FeedThread {
 public:
-  FeedThread(std::string endpoint, BookMode mode, FeedQueue& out);
+  FeedThread(std::string endpoint, BookMode mode, FeedQueue& out,
+             ReceiveMode receive_mode = ReceiveMode::Standard);
   void Run(Metrics& metrics, std::stop_token stop,
            const RunControl& control);
 
@@ -468,7 +473,7 @@ private:
 | 构造函数 | 输入已校验端点、模式和有效队列引用；返回可运行对象，不接收数据。队列必须活到 `Run()` 完成之后。 | 保存配置；字符串分配失败向调用者抛出。此时不进行网络初始化，不报告链路已就绪。 | 一次性初始化；入口线程调用。 |
 | `Run()` | 输入本次运行的指标、正常停止令牌及失败状态；无返回值。调用前没有另一个接收循环，返回后不再访问队列和局部网络对象。 | 创建局部 context/SUB，连接后循环。普通停止或全局失败均结束；未接纳的当前事件允许放弃。网络等致命异常向外传播，由工作线程包装器记录失败。 | 正常循环每次处理一帧；一次阻塞接收受接收超时约束；只能由指定 Feed 线程调用。 |
 | `Connect()` | 输入当前线程拥有的 SUB；设置订阅全部消息、接收超时及零 linger，调用 `connect(endpoint_)`；无返回值。 | 设置失败抛出。`connect()` 成功只表示本地连接配置已提交，不证明发布端存在或已收到行情。 | 启动一次；不能从其他线程操作该 socket。 |
-| `Receive()` | 输入 SUB 和可复用消息对象；收到一帧返回 `true`，超时或可重试的中断返回 `false`。 | `false` 不表示业务错误，也不增加收到消息数；其他 socket 错误抛出。接收结果的 `more()` 标记由 `Run()` 检查；多段消息要整体拒绝，不把后续片段再当成完整行情。 | 每次一次接收；由 Feed 线程调用，不能共享消息对象给 Book。 |
+| `Receive()` | 输入 SUB 和可复用消息对象；收到一帧返回 `true`，暂时无数据、超时或可重试的中断返回 `false`。 | `false` 不表示业务错误，也不增加收到消息数；其他 socket 错误抛出。接收结果的 `more()` 标记由 `Run()` 检查；多段消息要整体拒绝，不把后续片段再当成完整行情。 | 每次一次接收；由 Feed 线程调用，不能共享消息对象给 Book。 |
 | `Consume()` | 输入一条完整消息及本机接收时间；无返回值。先增加消息数/字节数，成功解码后按类型增加有效解码数，再尝试接纳。 | 入站错误增加一次 `feed_dropped` 并诊断；不产生业务记录。订单和撤单均计入 `feed_orders`。因停止而未入队不算格式拒绝，也不冒充已接纳。 | 解码无动态分配，统计只有本线程写；连续同类拒绝日志需限频或汇总。 |
 | `Enqueue()` | 输入本地事件；`true` 表示一次成功入队，`false` 表示停止/失败前尚未入队。 | 每次重试前检查 `stop` 与 `control.Failed()`。队列满时保留同一事件并退避；不重复增加解码计数。成功后不再使用该事件作第二次发送。 | 每次尝试 O(1)，整体等待不保证上限；只充当队列唯一生产者。 |
 
@@ -1460,7 +1465,7 @@ qlib 当前为头文件接口库，可使用 `add_subdirectory(third_party/qlib)
 | V0 支持库 | `qbook_support` 包含 Config、RunControl 与指标基础，独立于网络和文件服务。`qbook_tests` 通过 Catch2 v3 和 CTest 注册；实际结果见本地 `docs/releases/V0.md`（不上传 GitHub）。 |
 | V1 核心 | `qbook_core` 仅包含 `src/Orderbook.cpp`，公开 include、C++23 与 `qlib::qlib`；独立于支持库、日志、网络和文件。 |
 | V2 协议与阶段 | `qbook_protocol` 包含纯协议实现，仅公开 qlib；`qbook_pipeline` 包含 Feed/Book，公开链接 core/support/protocol、`cppzmq` 和 `Threads::Threads`，日志使用私有 `qbook_logging`。 |
-| V2 通信依赖 | 官方 libzmq 4.3.5 与 cppzmq 4.10.0 完整源码保留于 third_party；各有 SHA-256 清单和许可证。通过真实 `cppzmq` 接口目标链接 `libzmq` 动态库，不在配置时下载。 |
+| V2 通信依赖 | 官方 libzmq 4.3.5 与 cppzmq 4.10.0 完整源码保留于 third_party；各有 SHA-256 清单和许可证。从 0.6.0 起，使用 GNU patch 在构建目录应用本地 V3 补丁，通过 `cppzmq` 接口目标链接 `libqbook_zmq.so.5`，不在配置时下载。 |
 | V3 持久化 | `qbook_storage` 包含 ParquetWriter 和排他文件适配；`qbook_writer` 包含 WriterThread 和运行目录。两个目标由 `QBOOK_BUILD_PERSISTENCE` 控制，独立于 ZMQ。 |
 | V3/V4 正式服务 | `qbook_service` 包含 Service.cpp，链接真实 pipeline/writer/metrics；`qbook` 包含 main.cpp。只有同时显式启用 PIPELINE、PERSISTENCE、SERVICE 才建立四阶段服务。 |
 | V4 指标发布 | `qbook_metrics` 只包含 `src/Threads/MetricsThread.cpp`，公开链接 support，私有链接 cppzmq、Threads 与日志；随 PIPELINE 建立。基础 `src/Metrics.cpp` 留在 support。 |

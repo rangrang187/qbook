@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Config.h"
 #include "PipelineTypes.h"
 
 #include <span>
@@ -16,7 +17,8 @@ class RunControl;
 class FeedThread {
 public:
   // 保存已校验的端点和模式；队列须存活到 Run 返回。
-  FeedThread(std::string endpoint, BookMode mode, FeedQueue& output);
+  FeedThread(std::string endpoint, BookMode mode, FeedQueue& output,
+             ReceiveMode receive_mode = ReceiveMode::Standard);
   FeedThread(const FeedThread&) = delete;
   FeedThread& operator=(const FeedThread&) = delete;
 
@@ -34,5 +36,6 @@ private:
   std::string endpoint_;
   BookMode mode_;
   FeedQueue& feed_queue_;
+  ReceiveMode receive_mode_;
 };
 }  // namespace qbook

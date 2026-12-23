@@ -21,7 +21,7 @@ fi
 mkdir "$work"/{src,original,main,probe}
 cp -a CMakeLists.txt cmake include src config tests scripts benchmarks third_party "$work/src/"
 cmake -S "$work/src" -B "$work/b" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DQLIB_BUILD_TESTS=OFF \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DQBOOK_STOCK_ZMQ_EXPERIMENT=ON -DQLIB_BUILD_TESTS=OFF \
     -DQBOOK_BUILD_PIPELINE=ON -DQBOOK_BUILD_PERSISTENCE=ON \
     -DQBOOK_BUILD_SERVICE=ON -DQBOOK_BUILD_BENCHMARKS=ON \
     -DArrow_DIR="$deps/Arrow" -DParquet_DIR="$deps/Parquet"

@@ -6,6 +6,7 @@
 #include "support/PipelineTestSupport.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
@@ -45,7 +46,8 @@ struct FeedScenario {
   std::jthread feed_thread;
   ThreadCleanup cleanup;
 
-  FeedScenario(MessagePlan plan, BookMode mode = BookMode::Mbo, std::size_t capacity = 32)
+  FeedScenario(MessagePlan plan, ReceiveMode receive_mode, BookMode mode = BookMode::Mbo,
+               std::size_t capacity = 32)
       : queue(capacity), publisher(std::move(plan), signals),
         cleanup(control, {&publisher_thread, &feed_thread}) {
     auto endpoint = signals.bound_endpoint.get_future();
@@ -53,7 +55,7 @@ struct FeedScenario {
     publisher_thread = Launch("publisher", control, [&](auto stop) { publisher.Run(stop, control); });
     const auto deadline = ScenarioDeadline();
     WaitUntil([&] { return endpoint.wait_for(0ms) == std::future_status::ready; }, control, deadline);
-    feed.emplace(endpoint.get(), mode, queue);
+    feed.emplace(endpoint.get(), mode, queue, receive_mode);
     feed_thread = Launch("feed", control, [&](auto stop) { feed->Run(metrics, stop, control); }, &feed_done);
     WaitUntil([&] { return subscribed.wait_for(0ms) == std::future_status::ready; }, control, deadline);
     subscribed.get();
@@ -91,7 +93,8 @@ TEST_CASE("Feed rejects malformed and multipart messages then resumes single fra
   TestMessage multipart{{valid.parts[0], {}, valid.parts[0]}};
   MessagePlan plan{{{{}}}, {{{std::byte{255}}}}, {{{std::byte{0}}}}, wrong_field,
                    multipart, Frame(MakeLevel(qlib::side::buy, 100, 5)), valid};
-  FeedScenario scenario(std::move(plan));
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(std::move(plan), receive_mode);
   scenario.Received(7);
   const auto events = scenario.Collect(1);
   scenario.Stop();
@@ -113,7 +116,8 @@ TEST_CASE("Feed accepts MBO types and counts cancel with orders", "[feed][networ
   MessagePlan plan{Frame(MakeOrder(1, qlib::side::buy, 100, 10)),
                    Frame(MakeModify(1, qlib::side::buy, 0, -4)),
                    Frame(MakeTrade(1, 0, 2)), Frame(MakeCancel(1, 3))};
-  FeedScenario scenario(std::move(plan));
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(std::move(plan), receive_mode);
   scenario.Received(4);
   const auto events = scenario.Collect(4);
   scenario.Stop();
@@ -132,7 +136,8 @@ TEST_CASE("Feed accepts MBO types and counts cancel with orders", "[feed][networ
 TEST_CASE("Feed L2 mode accepts deletion and trade while rejecting order and cancel", "[feed][network]") {
   MessagePlan plan{Frame(MakeLevel(qlib::side::sell, 101, -3)), Frame(MakeTrade(0, 0, 2)),
                    Frame(MakeOrder(1, qlib::side::buy, 100, 2)), Frame(MakeCancel(1, 1))};
-  FeedScenario scenario(std::move(plan), BookMode::L2);
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(std::move(plan), receive_mode, BookMode::L2);
   scenario.Received(4);
   const auto events = scenario.Collect(2);
   scenario.Stop();
@@ -149,7 +154,8 @@ TEST_CASE("Feed L2 mode accepts deletion and trade while rejecting order and can
 }
 
 TEST_CASE("Feed full queue stop preserves only two admitted events", "[feed][network][stop]") {
-  FeedScenario scenario(ThreeOrders(), BookMode::Mbo, 2);
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(ThreeOrders(), receive_mode, BookMode::Mbo, 2);
   WaitUntil([&] { return scenario.metrics.feed_orders.Read() == 3; }, scenario.control, ScenarioDeadline());
   scenario.Stop();
   REQUIRE_FALSE(scenario.control.Failed());
@@ -162,7 +168,8 @@ TEST_CASE("Feed full queue stop preserves only two admitted events", "[feed][net
 }
 
 TEST_CASE("Feed retries a full queue once space returns without recounting or retimestamping", "[feed][network]") {
-  FeedScenario scenario(ThreeOrders(), BookMode::Mbo, 2);
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(ThreeOrders(), receive_mode, BookMode::Mbo, 2);
   WaitUntil([&] { return scenario.metrics.feed_orders.Read() == 3; }, scenario.control, ScenarioDeadline());
   const auto release_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::system_clock::now().time_since_epoch()).count();
@@ -184,7 +191,8 @@ TEST_CASE("Feed retries a full queue once space returns without recounting or re
 }
 
 TEST_CASE("Feed fatal signal releases a full queue wait", "[feed][network][failure]") {
-  FeedScenario scenario(ThreeOrders(), BookMode::Mbo, 2);
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(ThreeOrders(), receive_mode, BookMode::Mbo, 2);
   WaitUntil([&] { return scenario.metrics.feed_orders.Read() == 3; }, scenario.control, ScenarioDeadline());
   scenario.control.Fail("consumer", std::make_exception_ptr(std::runtime_error("consumer failed")));
   scenario.Stop();
@@ -203,7 +211,8 @@ TEST_CASE("Feed without publisher times out without inventing messages", "[feed]
   FeedQueue queue(2);
   Metrics metrics;
   RunControl control;
-  FeedThread feed("ipc://" + std::string(directory) + "/absent.sock", BookMode::Mbo, queue);
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedThread feed("ipc://" + std::string(directory) + "/absent.sock", BookMode::Mbo, queue, receive_mode);
   std::atomic<bool> done{false};
   std::jthread worker;
   ThreadCleanup cleanup(control, {&worker});
@@ -245,7 +254,8 @@ TEST_CASE("Feed rejection diagnostics are limited at one and every 1024", "[feed
   spdlog::set_default_logger(logger);
   MessagePlan plan(1025, TestMessage{{{std::byte{255}}}});
   plan.push_back(Frame(MakeOrder(1, qlib::side::buy, 100, 1)));
-  FeedScenario scenario(std::move(plan));
+  const auto receive_mode = GENERATE(ReceiveMode::Standard, ReceiveMode::LowLatency);
+  FeedScenario scenario(std::move(plan), receive_mode);
   scenario.Received(1026);
   const auto events = scenario.Collect(1);
   scenario.Stop();

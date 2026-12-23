@@ -1,5 +1,7 @@
 # qbook
 
+当前版本 **0.6.0** 支持标准和低延迟两种行情接收模式。升级与回退见[版本记录](CHANGELOG.md)。
+
 qbook 是基于 C++23 的限价订单簿采集服务项目，按外部行情更新状态，不主动撮合。
 V0 提供公共数据契约、配置加载、故障控制和原子指标基础。
 V1 已实现独立的 `Orderbook`：新增、修改、成交、撤单、L2 绝对量更新与同步最优一档快照。
@@ -23,7 +25,7 @@ V4 历史环境、命令、跨语言样本与浏览器验收记录位于本地 `
 
 目标平台为 Linux / WSL2、x86-64、小端、8 字节指针。
 需要 C/C++ 编译器、所用 C++23 特性、CMake 3.28 以上和 Ninja。
-基础依赖源码随工程保留。默认从仓库源码构建 libzmq/cppzmq，不要求系统预装 ZMQ。
+基础依赖源码随工程保留。默认从仓库源码构建 libzmq/cppzmq，不要求系统预装 ZMQ。开启流水线需安装 GNU patch，CMake 在构建目录内对 libzmq 4.3.5 副本应用[接收端补丁](cmake/libzmq-4.3.5-qbook-v3.patch)。
 持久化默认关闭；完整服务使用开发环境提供的 Arrow/Parquet C++ 26.0.0，准备好后 C++ 配置和构建不联网。
 C++ 构建不依赖 Node；监控页面是 [ui/](ui/README.md) 下独立的 npm 工程。
 
@@ -149,7 +151,7 @@ libzmq 归档 SHA-256 为 `6c972d1e6a91a0ecd79c3236f04cf0126f2f4dfbbad407d72b460
 cppzmq 归档 SHA-256 为 `c81c81bba8a7644c84932225f018b5088743a22999c6d82a2b5f5cd1e6942b74`。
 CMake 通过 `add_subdirectory` 使用原项目目标，不自动下载依赖。
 通信库的测试、文档、性能工具、draft、CURVE、WebSocket 关闭；不引入 libbsd、libsodium、OpenPGM 或 NORM。
-生成的 `libzmq.so.5.2.5` / SONAME 5 属于库 ABI 编号，源码版本仍是 4.3.5。
+0.6.0 生成的动态库使用独立的 SONAME `libqbook_zmq.so.5`，部署时需配套提供。上游源码仍为 4.3.5，校验清单只覆盖上游原件。
 
 当前容器由系统安装提供 Arrow/Parquet，头文件位于 `/usr/include/arrow`、`/usr/include/parquet`，
 许可证位于 `/usr/share/doc/<package>/copyright`。容器现有包数据库可以确认已安装版本，
@@ -170,11 +172,12 @@ Arrow/Parquet 的运行时依赖由容器系统库解析。项目自行构建的
 
 ## 配置
 
-[示例 YAML](config/config.yaml) 使用九个平坦键；两个周期单位均为整数毫秒。
+[示例 YAML](config/config.yaml) 使用十个平坦键；两个周期单位均为整数毫秒。
 
 | 键 | 默认值 |
 |---|---|
 | `feed_endpoint` | `"tcp://127.0.0.1:5555"` |
+| `receive_mode` | `standard` |
 | `l2` | `false` |
 | `feed_queue_capacity` | `16384` |
 | `snapshot_period` | `3000` |
@@ -183,6 +186,10 @@ Arrow/Parquet 的运行时依赖由容器系统库解析。项目自行构建的
 | `batch_rows` | `1024` |
 | `metrics_endpoint` | `"tcp://127.0.0.1:5556"` |
 | `sample_period` | `100` |
+
+`receive_mode: standard` 使用阻塞接收，兼容省略此项的旧配置。需要优先降低延迟时改成 `receive_mode: low_latency` 并重启服务。
+Feed 和它的 ZeroMQ I/O 线程会持续轮询，即使没有行情也可能额外占用约两个逻辑 CPU。两种模式均保留 Book 的 PAUSE 自旋。
+启动日志 `service_start` 显示实际版本和模式。切回 `standard` 也只需修改配置并重启。
 
 `LoadConfig(path)` 允许缺项，`{}` 使用全部默认值。
 只有明确缺失的文件才记录 warn 并使用默认配置。

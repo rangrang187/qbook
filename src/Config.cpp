@@ -84,7 +84,12 @@ std::string ReadFile(const std::filesystem::path& path) {
 
 void ApplyField(Config& config, std::string_view field, const fkyaml::node& value) {
   if (field == "feed_endpoint") config.feed_endpoint = StringValue(value, field);
-  else if (field == "l2") {
+  else if (field == "receive_mode") {
+    const auto mode = StringValue(value, field);
+    if (mode == "standard") config.receive_mode = ReceiveMode::Standard;
+    else if (mode == "low_latency") config.receive_mode = ReceiveMode::LowLatency;
+    else Invalid(field, "应为 standard 或 low_latency");
+  } else if (field == "l2") {
     if (!value.is_boolean()) Invalid(field, "应为布尔值");
     config.l2 = value.as_bool();
   } else if (field == "feed_queue_capacity") {
@@ -106,6 +111,10 @@ void ApplyField(Config& config, std::string_view field, const fkyaml::node& valu
 }  // namespace
 
 void ValidateConfig(const Config& config) {
+  if (config.receive_mode != ReceiveMode::Standard &&
+      config.receive_mode != ReceiveMode::LowLatency) {
+    Invalid("receive_mode", "未知接收模式");
+  }
   if (config.feed_endpoint.empty()) Invalid("feed_endpoint", "端点应为非空字符串");
   if (config.metrics_endpoint.empty()) Invalid("metrics_endpoint", "端点应为非空字符串");
   if (config.out_dir.empty()) Invalid("out_dir", "路径应为非空字符串");

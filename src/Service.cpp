@@ -193,7 +193,7 @@ int detail::RunServiceImpl(const Config& config, const ServiceHooks* hooks) {
     FeedQueue feed_queue(config.feed_queue_capacity);
     RecordQueue record_queue(config.record_queue_capacity);
     const auto mode = config.l2 ? BookMode::L2 : BookMode::Mbo;
-    FeedThread feed(config.feed_endpoint, mode, feed_queue);
+    FeedThread feed(config.feed_endpoint, mode, feed_queue, config.receive_mode);
     BookThread book(feed_queue, record_queue, mode, config.snapshot_period);
     std::unique_ptr<WriterThread> writer;
     if (hooks && hooks->writer_hooks) {
@@ -209,12 +209,14 @@ int detail::RunServiceImpl(const Config& config, const ServiceHooks* hooks) {
     try {
       spdlog::info("service_start mode={} feed={} feed_queue={}/{} record_queue={}/{} "
                    "snapshot_ms={} out={} batch_rows={} metrics_endpoint={} sample_ms={} "
-                   "metrics_publish=enabled",
+                   "metrics_publish=enabled receive_mode={} version={}",
                    config.l2 ? "L2" : "Mbo", config.feed_endpoint,
                    config.feed_queue_capacity, feed_queue.capacity(),
                    config.record_queue_capacity, record_queue.capacity(),
                    config.snapshot_period.count(), config.out_dir.string(), config.batch_rows,
-                   config.metrics_endpoint, config.sample_period.count());
+                   config.metrics_endpoint, config.sample_period.count(),
+                   config.receive_mode == ReceiveMode::LowLatency ? "low_latency" : "standard",
+                   QBOOK_VERSION);
       StartStage(metrics_stage, "metrics", control,
           [&](std::stop_token stop) { monitor.Run(metrics, stop, control); }, hooks);
       StartStage(writer_stage, "writer", control,

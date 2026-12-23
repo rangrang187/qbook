@@ -456,6 +456,7 @@ TEST_CASE("scenario timeout cancels a real blocked output and joins every stage"
 
 TEST_CASE("real service implementation saves network UC02 before SIGINT and SIGTERM", "[service][process][network]") {
   const auto signal = GENERATE(SIGINT, SIGTERM);
+  const auto receive = GENERATE(std::string("standard"), std::string("low_latency"));
   const auto mode = GENERATE(std::string("goal"), std::string("monitor-goal"));
   const auto input = Uc02();
   RunControl control;
@@ -468,7 +469,7 @@ TEST_CASE("real service implementation saves network UC02 before SIGINT and SIGT
   WaitUntil([&] { return endpoint.wait_for(0ms) == std::future_status::ready; }, control, ScenarioDeadline());
   ProcessHarness process(QBOOK_SERVICE_TEST_DRIVER,
       {mode, "4", "1", "1", "0", "1", "100", "7", "101", "6", "6", "0", std::to_string(signal)});
-  process.WriteConfig("feed_endpoint: '" + endpoint.get() + "'\nsnapshot_period: 10\n"
+  process.WriteConfig("receive_mode: " + receive + "\nfeed_endpoint: '" + endpoint.get() + "'\nsnapshot_period: 10\n"
       "feed_queue_capacity: 2\nrecord_queue_capacity: 2\nbatch_rows: 3\n"
       "metrics_endpoint: 'tcp://127.0.0.1:*'\n");
   process.Start();
@@ -486,6 +487,7 @@ TEST_CASE("real service implementation saves network UC02 before SIGINT and SIGT
   REQUIRE_FALSE(result.output_overflow);
   REQUIRE(result.term_signal == 0);
   REQUIRE(result.exit_code == 0);
+  REQUIRE(result.output.find("receive_mode=" + receive) != std::string::npos);
   REQUIRE(result.output.find("driver_goal_reached") != std::string::npos);
   if (mode == "monitor-goal") {
     REQUIRE(result.output.find("driver_monitor_stopped") != std::string::npos);

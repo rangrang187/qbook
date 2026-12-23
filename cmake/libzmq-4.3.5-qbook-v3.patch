@@ -1,0 +1,360 @@
+--- a/include/zmq.h
++++ b/include/zmq.h
+@@ -179,6 +179,9 @@
+ 
+ /*  Context options                                                           */
+ #define ZMQ_IO_THREADS 1
++
++/* Qbook private context option. Set once before creating the Feed SUB. */
++#define ZMQ_QBOOK_LOW_LATENCY 0x514201
+ #define ZMQ_MAX_SOCKETS 2
+ #define ZMQ_SOCKET_LIMIT 3
+ #define ZMQ_THREAD_PRIORITY 3
+--- a/src/atomic_ptr.hpp
++++ b/src/atomic_ptr.hpp
+@@ -158,6 +158,11 @@
+     //  thread is accessing the pointer at the moment.
+     void set (T *ptr_) ZMQ_NOEXCEPT { _ptr = ptr_; }
+ 
++    T *qbook_load () const ZMQ_NOEXCEPT
++    {
++        return _ptr.load (std::memory_order_acquire);
++    }
++
+     //  Perform atomic 'exchange pointers' operation. Pointer is set
+     //  to the 'val_' value. Old value is returned.
+     T *xchg (T *val_) ZMQ_NOEXCEPT
+--- a/src/ctx.cpp
++++ b/src/ctx.cpp
+@@ -236,6 +236,14 @@
+         memcpy (&value, optval_, sizeof (int));
+ 
+     switch (option_) {
++        case ZMQ_QBOOK_LOW_LATENCY: {
++            // 在首个 socket 创建之前冻结模式，只有 Feed 的独立 context 开启。
++            scoped_lock_t locker (_slot_sync);
++            if (!_starting || !is_int || (value != 0 && value != 1))
++                break;
++            _qbook_low_latency = value != 0;
++            return 0;
++        }
+         case ZMQ_MAX_SOCKETS:
+             if (is_int && value >= 1 && value == clipped_maxsocket (value)) {
+                 scoped_lock_t locker (_opt_sync);
+--- a/src/ctx.hpp
++++ b/src/ctx.hpp
+@@ -68,6 +68,7 @@
+   public:
+     //  Create the context object.
+     ctx_t ();
++    bool qbook_low_latency () const { return _qbook_low_latency; }
+ 
+     //  Returns false if object is not a context.
+     bool check_tag () const;
+@@ -159,6 +160,7 @@
+     //  If true, zmq_init has been called but no socket has been created
+     //  yet. Launching of I/O threads is delayed.
+     bool _starting;
++    bool _qbook_low_latency = false;
+ 
+     //  If true, zmq_ctx_term was already called.
+     bool _terminating;
+--- a/src/epoll.cpp
++++ b/src/epoll.cpp
+@@ -84,6 +84,8 @@
+     poll_entry_t *pe = static_cast<poll_entry_t *> (handle_);
+     const int rc = epoll_ctl (_epoll_fd, EPOLL_CTL_DEL, pe->fd, &pe->ev);
+     errno_assert (rc != -1);
++    if (pe == _qbook_input)
++        _qbook_input = NULL;
+     pe->fd = retired_fd;
+     _retired.push_back (pe);
+ 
+@@ -155,10 +157,19 @@
+ 
+         //  Wait for events.
+         const int n = epoll_wait (_epoll_fd, &ev_buf[0], max_io_events,
+-                                  timeout ? timeout : -1);
++                                  _qbook_spin ? 0 : (timeout ? timeout : -1));
+         if (n == -1) {
+             errno_assert (errno == EINTR);
+             continue;
++        }
++
++        if (_qbook_spin && n == 0) {
++            // 仅信箱和一条已握手的输入连接。满水位停读、断开和控制事件优先。
++            // 回调可能销毁 engine；rm_fd 在回收之前撤销登记。
++            if (_qbook_input && get_load () == 2
++                && (_qbook_input->ev.events & EPOLLIN))
++                _qbook_input->events->in_event ();
++            __builtin_ia32_pause ();
+         }
+ 
+         for (int i = 0; i < n; i++) {
+--- a/src/epoll.hpp
++++ b/src/epoll.hpp
+@@ -47,6 +47,16 @@
+ 
+     static int max_fds ();
+ 
++    // 仅由 I/O 线程在启动前配置或在 TCP 握手后登记。
++    void qbook_spin (bool on_) { _qbook_spin = on_; }
++    bool qbook_watch (handle_t handle_)
++    {
++        if (!_qbook_spin || _qbook_input)
++            return false;
++        _qbook_input = static_cast<poll_entry_t *> (handle_);
++        return true;
++    }
++
+   private:
+ #if defined ZMQ_HAVE_WINDOWS
+     typedef HANDLE epoll_fd_t;
+@@ -72,6 +82,9 @@
+         zmq::i_poll_events *events;
+     };
+ 
++    bool _qbook_spin = false;
++    poll_entry_t *_qbook_input = NULL;
++
+     //  List of retired event sources.
+     typedef std::vector<poll_entry_t *> retired_t;
+     retired_t _retired;
+--- a/src/fq.cpp
++++ b/src/fq.cpp
+@@ -49,7 +49,7 @@
+     return recvpipe (msg_, NULL);
+ }
+ 
+-int zmq::fq_t::recvpipe (msg_t *msg_, pipe_t **pipe_)
++int zmq::fq_t::recvpipe (msg_t *msg_, pipe_t **pipe_, bool *spin_empty_)
+ {
+     //  Deallocate old content of the message.
+     int rc = msg_->close ();
+@@ -59,6 +59,12 @@
+     while (_active > 0) {
+         //  Try to fetch new message. If we've already read part of the message
+         //  subsequent part should be immediately available.
++        // 单管道空轮询保持活跃。多段消息、断连及多管道照常处理。
++        if (spin_empty_ && _pipes.size () == 1 && !_more
++            && _pipes[_current]->qbook_empty ()) {
++            *spin_empty_ = true;
++            break;
++        }
+         const bool fetched = _pipes[_current]->read (msg_);
+ 
+         //  Note that when message is not fetched, current pipe is deactivated
+--- a/src/fq.hpp
++++ b/src/fq.hpp
+@@ -26,7 +26,7 @@
+     void pipe_terminated (pipe_t *pipe_);
+ 
+     int recv (msg_t *msg_);
+-    int recvpipe (msg_t *msg_, pipe_t **pipe_);
++    int recvpipe (msg_t *msg_, pipe_t **pipe_, bool *spin_empty_ = NULL);
+     bool has_in ();
+ 
+   private:
+--- a/src/io_object.hpp
++++ b/src/io_object.hpp
+@@ -36,6 +36,7 @@
+     void rm_fd (handle_t handle_);
+     void set_pollin (handle_t handle_);
+     void reset_pollin (handle_t handle_);
++    bool qbook_watch (handle_t handle_) { return _poller->qbook_watch (handle_); }
+     void set_pollout (handle_t handle_);
+     void reset_pollout (handle_t handle_);
+     void add_timer (int timeout_, int id_);
+--- a/src/io_thread.cpp
++++ b/src/io_thread.cpp
+@@ -15,6 +15,7 @@
+ {
+     _poller = new (std::nothrow) poller_t (*ctx_);
+     alloc_assert (_poller);
++    _poller->qbook_spin (ctx_->qbook_low_latency ());
+ 
+     if (_mailbox.get_fd () != retired_fd) {
+         _mailbox_handle = _poller->add_fd (_mailbox.get_fd (), this);
+--- a/src/pipe.cpp
++++ b/src/pipe.cpp
+@@ -141,6 +141,14 @@
+     return _router_socket_routing_id;
+ }
+ 
++bool zmq::pipe_t::qbook_empty ()
++{
++    // pipepair 和 hiccup 在非 conflate 模式下使用相同的 ypipe 类型。
++    return _state == active && _in_active && !_conflate
++           && static_cast<ypipe_t<msg_t, message_pipe_granularity> *> (_in_pipe)
++                ->qbook_empty ();
++}
++
+ bool zmq::pipe_t::check_read ()
+ {
+     if (unlikely (!_in_active))
+--- a/src/pipe.hpp
++++ b/src/pipe.hpp
+@@ -69,6 +69,7 @@
+ 
+     //  Returns true if there is at least one message to read in the pipe.
+     bool check_read ();
++    bool qbook_empty ();
+ 
+     //  Reads a message to the underlying pipe.
+     bool read (msg_t *msg_);
+--- a/src/socket_base.cpp
++++ b/src/socket_base.cpp
+@@ -230,6 +230,7 @@
+     _reaper_signaler (NULL),
+     _monitor_sync ()
+ {
++    _qbook_spin = parent_->qbook_low_latency ();
+     options.socket_id = sid_;
+     options.ipv6 = (parent_->get (ZMQ_IPV6) != 0);
+     options.linger.store (parent_->get (ZMQ_BLOCKY) ? -1 : 0);
+@@ -444,6 +445,11 @@
+     }
+ 
+     if (option_ == ZMQ_FD) {
++        // 首次暴露通知 fd 前恢复原等待协议，防止外部 poll 丢失唤醒。
++        if (_qbook_spin && options.type == ZMQ_SUB) {
++            _qbook_spin = false;
++            has_in ();
++        }
+         if (_thread_safe) {
+             // thread safe socket doesn't provide file descriptor
+             errno = EINVAL;
+@@ -1321,7 +1327,15 @@
+     }
+ 
+     //  Get the message.
+-    int rc = xrecv (msg_);
++    const auto fetch = [&] () {
++        _qbook_probe = _qbook_spin && options.type == ZMQ_SUB && !_rcvmore
++                       && (flags_ & ZMQ_DONTWAIT);
++        _qbook_empty = false;
++        const int result = xrecv (msg_);
++        _qbook_probe = false;
++        return result;
++    };
++    int rc = fetch ();
+     if (unlikely (rc != 0 && errno != EAGAIN)) {
+         return -1;
+     }
+@@ -1337,12 +1351,19 @@
+     //  activate_reader command already waiting in a command pipe.
+     //  If it's not, return EAGAIN.
+     if ((flags_ & ZMQ_DONTWAIT) || options.rcvtimeo == 0) {
++        // 每 128 次读空至少处理一次控制信箱。成功收帧保留原 _ticks 预算。
++        if (_qbook_empty && ++_qbook_gap < 128) {
++            if (_ticks > 0)
++                --_ticks;
++            errno = EAGAIN;
++            return -1;
++        }
+         if (unlikely (process_commands (0, false) != 0)) {
+             return -1;
+         }
+         _ticks = 0;
+ 
+-        rc = xrecv (msg_);
++        rc = fetch ();
+         if (rc < 0) {
+             return rc;
+         }
+@@ -1475,6 +1496,7 @@
+ 
+     //  Check whether there are any commands pending for this thread.
+     command_t cmd;
++    _qbook_gap = 0;
+     int rc = _mailbox->recv (&cmd, timeout_);
+ 
+     if (rc != 0 && errno == EINTR)
+--- a/src/socket_base.hpp
++++ b/src/socket_base.hpp
+@@ -189,6 +189,8 @@
+ 
+     // Mutex for synchronize access to the socket in thread safe mode
+     mutex_t _sync;
++    bool _qbook_probe = false;
++    bool _qbook_empty = false;
+ 
+   private:
+     // test if event should be sent and then dispatch it
+@@ -299,6 +301,8 @@
+ 
+     //  Number of messages received since last command processing.
+     int _ticks;
++    bool _qbook_spin = false;
++    unsigned _qbook_gap = 0;
+ 
+     //  True if the last message received had MORE flag set.
+     bool _rcvmore;
+--- a/src/stream_engine_base.cpp
++++ b/src/stream_engine_base.cpp
+@@ -256,10 +256,14 @@
+         //  Note that buffer can be arbitrarily large. However, we assume
+         //  the underlying TCP layer has fixed buffer size and thus the
+         //  number of bytes read will be always limited.
+-        size_t bufsize = 0;
+-        _decoder->get_buffer (&_inpos, &bufsize);
++        // EAGAIN 没有消耗缓冲。只在同一连接、同一解码器下复用。
++        size_t bufsize = _qbook_unused_capacity;
++        if (!bufsize)
++            _decoder->get_buffer (&_inpos, &bufsize);
+ 
+         const int rc = read (_inpos, bufsize);
++        _qbook_unused_capacity =
++          _qbook_watch && rc == -1 && errno == EAGAIN ? bufsize : 0;
+ 
+         if (rc == -1) {
+             if (errno != EAGAIN) {
+@@ -573,6 +577,10 @@
+     }
+ 
+     _socket->event_handshake_succeeded (_endpoint_uri_pair, 0);
++    if (_options.type == ZMQ_SUB && _options.mechanism == ZMQ_NULL
++        && !_options.conflate && !_options.heartbeat_interval
++        && _endpoint_uri_pair.local.compare (0, 6, "tcp://") == 0)
++        _qbook_watch = qbook_watch (_handle);
+ }
+ 
+ int zmq::stream_engine_base_t::write_credential (msg_t *msg_)
+--- a/src/stream_engine_base.hpp
++++ b/src/stream_engine_base.hpp
+@@ -104,6 +104,8 @@
+     const options_t _options;
+ 
+     unsigned char *_inpos;
++    bool _qbook_watch = false;
++    size_t _qbook_unused_capacity = 0;
+     size_t _insize;
+     i_decoder *_decoder;
+ 
+--- a/src/xsub.cpp
++++ b/src/xsub.cpp
+@@ -189,7 +189,7 @@
+     //  semantics.
+     while (true) {
+         //  Get a message using fair queueing algorithm.
+-        int rc = _fq.recv (msg_);
++        int rc = _fq.recvpipe (msg_, NULL, _qbook_probe ? &_qbook_empty : NULL);
+ 
+         //  If there's no message available, return immediately.
+         //  The same when error occurs.
+--- a/src/ypipe.hpp
++++ b/src/ypipe.hpp
+@@ -97,6 +97,13 @@
+         return true;
+     }
+ 
++    // 只观察发布游标；真正消费仍由原 check_read 和 read 完成。
++    bool qbook_empty ()
++    {
++        T *front = &_queue.front ();
++        return (!_r || _r == front) && _c.qbook_load () == front;
++    }
++
+     //  Check whether item is available for reading.
+     bool check_read ()
+     {

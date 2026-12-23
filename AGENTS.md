@@ -124,7 +124,9 @@ qlib 使用用户本地源码的固定副本，位于 `third_party/qlib/`；逐�
 `third_party/qlib.sha256`。它没有可用 Git 提交，不能编造来源或用其他上游分支替代。
 构建通过真实 `qlib::qlib` 目标接入，关闭 `QLIB_BUILD_TESTS`。
 Catch2 v3、fkYAML、spdlog、libzmq 4.3.5 与 cppzmq 4.10.0 同样保留固定源码及许可证，配置时不自动下载。
-流水线通过官方 `cppzmq` 接口目标链接官方 `libzmq` 动态库；归档哈希和内容清单见 README。
+0.6.0 起流水线通过 `cppzmq` 链接项目专用 `libqbook_zmq.so.5`。构建需要 GNU patch，
+`cmake/QbookZmq.cmake` 将 `cmake/libzmq-4.3.5-qbook-v3.patch` 应用到构建目录内的副本。固定源码及其校验清单保持原样。
+`receive_mode` 默认 `standard`，仅 `low_latency` 对 Feed 的独立 context 启用 V3。版本变化见 CHANGELOG.md。
 当前开发容器在 `/usr` 提供 Ubuntu 24.04 amd64 Arrow/Parquet 26.0.0-1，
 链接真实 `Arrow::arrow_shared`、`Parquet::parquet_shared`，保持 26.0.0 EXACT，配置时不下载。
 CMake 不再自动选择 `.deps`，不注入其绝对 RPATH 或修改 `LD_LIBRARY_PATH`。

@@ -71,6 +71,7 @@ class CaptureLog {
 
 void CheckDefaults(const qbook::Config& config) {
   CHECK(config.feed_endpoint == "tcp://127.0.0.1:5555");
+  CHECK(config.receive_mode == qbook::ReceiveMode::Standard);
   CHECK_FALSE(config.l2);
   CHECK(config.feed_queue_capacity == 16384);
   CHECK(config.snapshot_period == 3000ms);
@@ -82,7 +83,7 @@ void CheckDefaults(const qbook::Config& config) {
 }
 }  // namespace
 
-TEST_CASE("config defaults and empty mapping preserve nine defaults", "[config]") {
+TEST_CASE("config defaults and empty mapping preserve documented defaults", "[config]") {
   ConfigFiles files;
   CheckDefaults(qbook::Config{});
   CHECK_NOTHROW(qbook::ValidateConfig(qbook::Config{}));
@@ -104,6 +105,22 @@ TEST_CASE("config repository example loads documented defaults", "[config]") {
                        "config/config.yaml";
   REQUIRE(std::filesystem::is_regular_file(example));
   CheckDefaults(qbook::LoadConfig(example));
+}
+
+TEST_CASE("receive mode accepts only documented names and keeps legacy settings", "[config]") {
+  ConfigFiles files;
+  using qbook::ReceiveMode;
+  CHECK(qbook::LoadConfig(files.Write("l2: true")).receive_mode == ReceiveMode::Standard);
+  CHECK(qbook::LoadConfig(files.Write("receive_mode: standard")).receive_mode == ReceiveMode::Standard);
+  CHECK(qbook::LoadConfig(files.Write("receive_mode: low_latency")).receive_mode == ReceiveMode::LowLatency);
+  for (const auto* bad : {"true", "0", "null", "[]", "''", "low-latency", "LOW_LATENCY"}) {
+    CAPTURE(bad);
+    REQUIRE_THROWS_WITH(qbook::LoadConfig(files.Write(std::string("receive_mode: ") + bad)),
+                        ContainsSubstring("receive_mode"));
+  }
+  qbook::Config invalid;
+  invalid.receive_mode = static_cast<ReceiveMode>(9);
+  CHECK_THROWS_AS(qbook::ValidateConfig(invalid), std::invalid_argument);
 }
 
 TEST_CASE("config partial override retains request and independent values", "[config]") {
