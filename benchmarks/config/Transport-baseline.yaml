@@ -1,0 +1,10 @@
+{
+  "workload": "E2E-baseline.yaml",
+  "plan": "Latency-baseline.yaml",
+  "pilot_rates": [1000,100000,1000000],
+  "rate": 100000,
+  "burst": 1000,
+  "groups": ["iso","full"],
+  "tail_fraction": 0.001,
+  "threshold_us": 100
+}

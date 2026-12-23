@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include "../../third_party/qlib/include/qlib/common.h"
 #include <stdexcept>
 #include <tuple>
 

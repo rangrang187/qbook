@@ -164,6 +164,8 @@ if(QBOOK_BUILD_BENCHMARKS)
     add_executable(qbook_writer_bench benchmarks/writer_bench.cpp)
     target_link_libraries(qbook_writer_bench PRIVATE qbook_writer_benchmark_support)
     list(APPEND qbook_benchmark_targets qbook_writer_bench)
+    add_subdirectory(benchmarks/writer)
+    list(APPEND qbook_benchmark_targets qbook_writer_component qbook_writer_observed)
   endif()
 
   if(QBOOK_BUILD_SERVICE)
@@ -175,6 +177,19 @@ if(QBOOK_BUILD_BENCHMARKS)
     add_executable(qbook_pipeline_bench benchmarks/pipeline_bench.cpp)
     target_link_libraries(qbook_pipeline_bench PRIVATE qbook_pipeline_benchmark_support)
     list(APPEND qbook_benchmark_targets qbook_pipeline_bench)
+    # 只为端到端实验单独编译有探针的三个实现，不改变生产库或公共类型布局。
+    add_executable(qbook_e2e_bench benchmarks/e2e_bench.cpp
+      benchmarks/e2e/MarketGenerator.cpp benchmarks/e2e/Publisher.cpp
+      benchmarks/e2e/ServiceTrial.cpp benchmarks/e2e/Validate.cpp
+      src/Service.cpp src/Threads/WriterThread.cpp src/ParquetWriter.cpp
+      src/detail/OutputStreams.cpp src/detail/RunDirectory.cpp)
+    target_compile_definitions(qbook_e2e_bench PRIVATE QBOOK_E2E_PROBES)
+    target_include_directories(qbook_e2e_bench PRIVATE benchmarks tests src)
+    target_link_libraries(qbook_e2e_bench PRIVATE qbook_pipeline qbook_metrics
+      qbook_benchmark_readback qbook_yaml qbook_logging)
+    target_compile_options(qbook_e2e_bench PRIVATE -Wall -Wextra -Wpedantic)
+    list(APPEND qbook_benchmark_targets qbook_e2e_bench)
+    add_subdirectory(benchmarks/latency)
   endif()
   message(STATUS "qbook benchmark targets: ${qbook_benchmark_targets}")
 endif()
@@ -229,6 +244,9 @@ if(BUILD_TESTING)
     endif()
     target_compile_options(qbook_benchmark_checks PRIVATE -Wall -Wextra -Wpedantic)
     catch_discover_tests(qbook_benchmark_checks TEST_PREFIX "benchmark::" PROPERTIES TIMEOUT 60)
+    if(TARGET qbook_e2e_bench)
+      add_test(NAME benchmark::e2e_deterministic_mbo COMMAND qbook_e2e_bench check)
+    endif()
   endif()
 
   add_executable(qbook_metrics_fixture_generator tests/metrics_fixture_generator.cpp)

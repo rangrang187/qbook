@@ -2,6 +2,7 @@
 
 #include "../ConfigChecks.h"
 
+#include <immintrin.h>
 #include <limits>
 #include <optional>
 #include <ratio>
@@ -117,7 +118,8 @@ void BookThread::Run(Metrics& metrics, std::stop_token stop, const RunControl& c
       if (!stop.stop_requested())
         next_due = detail::CheckedDeadline(Clock::now(), period, "snapshot_period_ms");
     }
-    if (!event) std::this_thread::sleep_for(std::chrono::microseconds(100));
+    // 空闲时持续轮询，避免定时休眠拖慢下一笔行情。每轮仍检查停止和快照。
+    if (!event) _mm_pause();
   }
 }
 

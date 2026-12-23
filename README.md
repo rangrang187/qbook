@@ -78,7 +78,7 @@ V2 最终 Debug 结果为 **115/115 通过，0 失败（8.03 秒）**。
 V2 网络测试在允许创建本机 socket 的授权环境执行；当时受限沙箱中的 EPERM 失败及重跑详情保留于本地 V2 记录。
 V1 的历史 sanitizer 检查覆盖全部 60 项测试，包含分配故障用例并保持泄漏检查开启；V2 不重复这一矩阵。
 `qbook_core` 仅链接 `qlib::qlib`，独立于支持库、日志、网络和文件依赖。
-`QBOOK_BUILD_BENCHMARKS=ON` 建立真实 core/protocol 实验；PERSISTENCE 开启时增加 Writer，SERVICE 开启时增加 Pipeline，不自动打开其他能力。实验说明及完整 Release 命令见 [benchmarks/README.md](benchmarks/README.md)，冻结设计见 [V5-experiment.md](docs/benchmarks/V5-experiment.md)。
+`QBOOK_BUILD_BENCHMARKS=ON` 建立真实 core/protocol 实验。PERSISTENCE 开启时增加 Writer，SERVICE 开启时增加 Pipeline 和独立的 [MBO 端到端测量工具](benchmarks/E2E.md)，不自动打开其他能力。实验说明及完整 Release 命令见 [benchmarks/README.md](benchmarks/README.md)，冻结设计见 [V5-experiment.md](docs/benchmarks/V5-experiment.md)。
 
 完整功能回归在开发容器中显式选择系统包；以下命令覆盖V0～V4，V5本轮已实际执行：
 
@@ -302,7 +302,7 @@ connecting、live、stalled、offline 分别表示无首样本、持续收样本
 - [PipelineTypes.h](include/PipelineTypes.h) 直接复用 qlib 事件和队列，并冻结全部协议字段类型、大小和偏移。variant、本地指针及原子对象不能直接作为通用网络格式。
 - [Protocol.h](include/Protocol.h) 提供 `DecodeFrame`、`ValidateEvent` 和明确的拒绝结果；按空帧、标签、长度、模式、字段顺序校验，独立样本见 [协议 fixtures](tests/fixtures/protocol/README.md)。
 - [FeedThread.h](include/Threads/FeedThread.h) 在 `Run` 线程持有 SUB/context；区分收到消息、有效解码和成功入队，只有成功入队表示接纳，multipart 整体拒绝。
-- [BookThread.h](include/Threads/BookThread.h) 独占多品种订单簿；应用或业务忽略后均转交原事件，按单调时钟输出已知品种快照。
+- [BookThread.h](include/Threads/BookThread.h) 独占多品种订单簿；应用或业务忽略后均转交原事件，按单调时钟输出已知品种快照。Feed Queue 为空时，Book 线程使用 x86 PAUSE 持续轮询，空闲时也可能占用接近一个逻辑 CPU。
 - [ParquetWriter.h](include/ParquetWriter.h) 同步保存五类记录；调用者必须显式 `Close()`，失败后不可追加或重试批次，析构只释放资源。
 - [WriterThread.h](include/Threads/WriterThread.h) 在所属线程取得独占目录、消费记录并关闭文件；成功 Add 后才更新 Writer 指标。
 - [Service.cpp](src/Service.cpp) 实现 `RunService` 的线程装配、信号与停止协调；`Runtime.cpp` 保持轻量故障控制，不依赖 Arrow/ZMQ。

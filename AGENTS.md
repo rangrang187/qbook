@@ -35,7 +35,7 @@ src/ParquetWriter.cpp             Arrow 构建器、批量写入和文件关闭
 include/Threads/FeedThread.h       行情接收阶段与 FeedQueue 的声明
 src/Threads/FeedThread.cpp         ZMQ 接收、帧解码和入队
 include/Threads/BookThread.h       订单簿阶段与 RecordQueue 的声明
-src/Threads/BookThread.cpp         事件分发、订单簿更新和周期快照
+src/Threads/BookThread.cpp         事件分发、订单簿更新和周期快照，空队列使用 PAUSE 轮询
 include/Threads/WriterThread.h     数据写入阶段的声明
 src/Threads/WriterThread.cpp       消费记录并调用 ParquetWriter
 include/Threads/MetricsThread.h    指标单元、集合、快照与网络发布阶段声明
@@ -59,6 +59,18 @@ tests/fixtures/metrics/            C++ 固定指标字节与独立手写字符�
 tests/monitoring_fixture_publisher.cpp 有限真实行情/指标发布器，仅用于测试
 tests/parquet_verify.cpp          独立关闭文件读回工具，仅用于测试
 benchmarks/                       四个独立实验程序、冻结参数和测量/校验支撑
+benchmarks/writer/                独立 Writer 组件实验、原生产库与观测副本，复现见本目录 README
+benchmarks/latency/               行情延迟校准、组件与全链路测量，命令见该目录 README
+benchmarks/transport/             同机 ZeroMQ 独立接收与完整服务对照，命令见该目录 README
+scripts/run-zmq.py                临时 libzmq 实验副本的等待与批处理测量，构建和复核见 benchmarks/transport/README.md
+scripts/run-mechanisms.py         同机 TCP 联合轮询、读空通知和可写事件实验，按逐笔时间戳复核
+scripts/run-receive.py            基于 V7D128 的接收交接、TCP 试读及组合对照，重绘和复核见 benchmarks/transport/README.md
+scripts/run-gate.py               固定原版 XPUB 的 Qbook 接收端对照，audit-gate.py 复核，plot-gate.py 重绘
+scripts/run-path.py               ZeroMQ 发送交接、首次写入、接收复用和消息池实验，复现见 benchmarks/transport/README.md
+scripts/run-writer-benchmarks.py  Writer 分阶段运行与逐轮归档，report-writer.py 重绘和汇总
+benchmarks/e2e/                   独立 MBO 端到端实验，入口 benchmarks/e2e_bench.cpp
+benchmarks/E2E.md                 发送校准、试跑、开销对照、数据定义和复现命令
+scripts/*e2e*.py                  独立 MBO 编排、统计和绘图，不与 V5 分析器混用
 scripts/analyse-benchmarks.py     精确CSV/manifest校验、统计及A/B比较
 results/benchmarks/              本地原始实验与失败证据，保留但不提交
 third_party/qlib/                 用户本地 qlib 的固定源码快照

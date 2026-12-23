@@ -1,4 +1,7 @@
 #include "Runtime.h"
+#ifdef QBOOK_E2E_PROBES
+#include "e2e/Probes.h"
+#endif
 
 #include "Config.h"
 #include "PipelineTypes.h"
@@ -153,6 +156,9 @@ void StartStage(Stage& stage, const char* name, RunControl& control, Function ru
   if (hooks && hooks->before_start) hooks->before_start(name);
   stage.thread = std::jthread([&stage, name, &control, run](std::stop_token stop) {
     try {
+#ifdef QBOOK_E2E_PROBES
+      e2e::RegisterThread(name);
+#endif
       run(stop);
       if (!stop.stop_requested() && !control.Failed())
         throw std::runtime_error("阶段在停止请求前提前结束");
@@ -245,6 +251,9 @@ int detail::RunServiceImpl(const Config& config, const ServiceHooks* hooks) {
     join_and_observe(writer_stage, ServicePhase::WriterJoined);
     join_and_observe(metrics_stage, ServicePhase::MetricsJoined);
     cleanup.Dismiss();
+#ifdef QBOOK_E2E_PROBES
+    if (!control.Failed()) e2e::InspectAfterJoin(book, metrics);
+#endif
   } catch (...) {
     control.Fail("service", std::current_exception());
   }

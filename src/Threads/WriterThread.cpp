@@ -1,4 +1,7 @@
 #include "Threads/WriterThread.h"
+#ifdef QBOOK_E2E_PROBES
+#include "e2e/Probes.h"
+#endif
 
 #include "ParquetWriter.h"
 #include "Runtime.h"
@@ -53,7 +56,16 @@ void WriterThread::Consume(const qlib::record& record, Metrics& metrics) {
   if (hooks_ && hooks_->after_add) hooks_->after_add(record);
 }
 
-void WriterThread::Close() { if (writer_) writer_->Close(); }
+void WriterThread::Close() {
+  if (!writer_) return;
+#ifdef QBOOK_E2E_PROBES
+  e2e::Closing(false);
+#endif
+  writer_->Close();
+#ifdef QBOOK_E2E_PROBES
+  e2e::Closing(true);
+#endif
+}
 
 void WriterThread::Run(Metrics& metrics, std::stop_token stop, const RunControl& control) {
   if (started_) throw std::logic_error("Writer 实例不能重复运行");

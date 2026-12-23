@@ -10,9 +10,12 @@
 
 #include <array>
 #include <bit>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <thread>
 
 using namespace qbook;
 using namespace qbook::testing;
@@ -70,12 +73,28 @@ TEST_CASE("Metrics binding sets options and preserves real address-in-use errors
   const auto endpoint = first.get(zmq::sockopt::last_endpoint);
   MetricsThread duplicate(endpoint, 100ms);
   zmq::socket_t other(context, zmq::socket_type::pub);
-  bool collided = false;
-  try { MetricsThreadInspector::Bind(duplicate, other); }
-  catch (const zmq::error_t& error) { collided = error.num() == EADDRINUSE; }
-  REQUIRE(collided);
+  const auto try_bind = [&] {
+    try {
+      MetricsThreadInspector::Bind(duplicate, other);
+      return true;
+    } catch (const zmq::error_t& error) {
+      if (error.num() != EADDRINUSE) throw;
+      return false;
+    }
+  };
+  REQUIRE_FALSE(try_bind());
   first.close();
-  REQUIRE_NOTHROW(MetricsThreadInspector::Bind(duplicate, other));
+
+  // ZeroMQ 异步回收 socket，close 返回时端口可能仍被占用。
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (try_bind()) {
+      REQUIRE(other.get(zmq::sockopt::last_endpoint) == endpoint);
+      return;
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  FAIL("关闭原 socket 后 1 秒内仍无法重新绑定 " << endpoint << " (EADDRINUSE)");
 }
 
 TEST_CASE("Metrics send result only classifies empty optional as unavailable", "[metrics]") {

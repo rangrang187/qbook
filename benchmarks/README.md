@@ -1,5 +1,7 @@
 # qbook V5 性能实验
 
+新增的 [MBO 端到端实验](E2E.md) 使用单独的 `qbook_e2e_bench`、配置、原始数据格式和脚本。下文仅说明原有 V5 四个程序。
+
 四个程序调用实际生产库：`qbook_core_bench`、`qbook_protocol_bench`、`qbook_writer_bench`、`qbook_pipeline_bench`。实验配置与生产 `config/config.yaml` 分开。默认不构建实验；打开 `QBOOK_BUILD_BENCHMARKS` 不会自动打开其他能力。Writer 目标随 PERSISTENCE，Pipeline 目标随 SERVICE；核心和协议实验不需要 Arrow、ZMQ、Node 或 Catch2。
 
 ```bash
@@ -55,3 +57,7 @@ python3 -m unittest discover -s tests -p test_analyse_benchmarks.py
 计时为 `steady_clock` 批计时。`count_kind=none`、`work_count=0` 是纯耗时；不能计算吞吐。完成窗口按 N−1 个间隔计数。批均值、监控抽样均值均不是单事件 P99。
 
 详细负载、计时边界、试跑冻结与环境见 [实验设计](../docs/benchmarks/V5-experiment.md)，实际结果和限制见 [结果报告](../docs/benchmarks/V5-results.md)。OI-04 未确定绝对性能门槛，任何实测数字都不代表绝对性能验收通过。
+
+独立的 [Writer 组件实验](writer/README.md) 使用 MBO 负载，对照真实队列、文件直写和内存流，分开保存逐笔计时与原生产库 Perf 结果。V5 的命令和数据口径保持不变。
+
+[ZeroMQ 独立通信实验](transport/README.md) 在同机 TCP 下对照独立 SUB、完整服务和附加自旋线程，测量发送调用到接收返回的延迟。

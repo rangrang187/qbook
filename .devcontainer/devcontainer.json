@@ -1,6 +1,13 @@
 {
   "name": "qbook C++",
-  "image": "cpp-dev:latest",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "remoteUser": "ubuntu",
+  "updateRemoteUserUID": true,
+  "capAdd": ["PERFMON"],
+  "postCreateCommand": ["bash", ".devcontainer/check-perf.sh"],
   "workspaceMount": "source=${localWorkspaceFolder},target=/mnt/d/Desktop/unsw/qbook,type=bind",
   "workspaceFolder": "/mnt/d/Desktop/unsw/qbook",
   "mounts": [

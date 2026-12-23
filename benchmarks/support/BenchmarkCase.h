@@ -13,6 +13,9 @@ namespace qbook::bench {
 inline constexpr std::uint64_t kSchemaVersion = 1;
 inline constexpr std::string_view kGeneratorVersion = "qbook-v5-1";
 
+// CaseSpec（实验场景说明）保存一个场景“测什么、用多大规模、按什么条件运行”的参数。
+// 同一场景可用于多轮预热和正式测量；这里只保存配置，执行函数和测量结果由其他类型保存。
+// 不同实验使用各自相关的字段，例如核心实验的初始订单数、流水线实验的队列容量。
 // case_id 区分规模；operation 选择有限的真实内核，不执行配置中的任意代码。
 struct CaseSpec {
   std::string case_id;

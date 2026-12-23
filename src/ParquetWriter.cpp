@@ -1,4 +1,7 @@
 #include "ParquetWriter.h"
+#ifdef QBOOK_E2E_PROBES
+#include "e2e/Probes.h"
+#endif
 
 #include "PipelineTypes.h"
 #include "detail/OutputStreams.h"
@@ -240,6 +243,9 @@ void ParquetWriter::Flush(Sink& sink) {
   Check(batch->ValidateFull(), sink.file, "RecordBatch validation");
   auto table = Take(arrow::Table::FromRecordBatches({batch}), sink.file, "Table creation");
   Check(sink.writer->WriteTable(*table, rows), sink.file, "WriteTable");
+#ifdef QBOOK_E2E_PROBES
+  e2e::BatchWritten(sink.file, rows);
+#endif
   sink.rows = 0;
   Reserve(sink);
 }

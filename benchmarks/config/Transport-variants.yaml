@@ -1,0 +1,17 @@
+{
+  "rate": 100000,
+  "screen": {"warm": 1, "seconds": 4, "guard": 1, "repeat": 3},
+  "confirm": {"warm": 3, "seconds": 30, "guard": 2, "repeat": 1},
+  "profile": {"warm": 2, "seconds": 5, "guard": 1, "repeat": 1},
+  "variants": {
+    "block":     ["tcp", "block", "free"],
+    "spin":      ["tcp", "spin", "free"],
+    "hybrid":    ["tcp", "hybrid", "free"],
+    "split":     ["tcp", "block", "split"],
+    "sibling":   ["tcp", "block", "sibling"],
+    "spinsplit": ["tcp", "spin", "split"],
+    "ipc":       ["ipc", "block", "free"],
+    "native":    ["native", "block", "free"],
+    "shm":       ["shm", "spin", "free"]
+  }
+}

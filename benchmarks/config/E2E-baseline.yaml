@@ -1,0 +1,12 @@
+{
+  "workload": "mbo-s42-v1",
+  "seed": 42, "symbols": 100, "levels_per_side": 20, "orders_per_level": 25,
+  "initial": 100000, "hot_symbols": 20, "hot_share": 0.8,
+  "mix": {"add": 35, "modify": 20, "cancel": 35, "trade": 10},
+  "light": {"rates": [10000,50000,100000,200000,500000,1000000], "warm": 5, "seconds": 15, "guard": 2, "repeat": 3},
+  "formal": {"rates": [10000,50000,100000,200000,500000,1000000], "warm": 10, "seconds": 60, "guard": 2, "repeat": 5},
+  "calibrate": {"rates": [10000,50000,100000,200000,500000,1000000,1200000], "warm": 1, "seconds": 3, "guard": 0, "repeat": 1},
+  "pilot": {"rates": [10000,100000,500000], "warm": 1, "seconds": 4, "guard": 2, "repeat": 1},
+  "overhead": {"rates": [500000], "warm": 1, "seconds": 2, "guard": 1, "repeat": 3},
+  "smoke": {"rates": [10000], "warm": 1, "seconds": 2, "guard": 1, "repeat": 1}
+}

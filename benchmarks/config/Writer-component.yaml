@@ -1,0 +1,8 @@
+{
+  "rates":[100000,500000,1000000,1200000,1500000,2000000],
+  "warm":5,"seconds":15,"guard":2,"repeats":3,
+  "instrument_check":[1000000,1500000],
+  "probe_seconds":4,"confirm_seconds":60,"refine_step":50000,
+  "seed":42,"symbols":100,"initial":100000,"mix":[35,20,35,10],
+  "e2e":"results/benchmarks/e2e/light-20261218T081428Z/analysis.json"
+}

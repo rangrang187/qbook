@@ -1,0 +1,10 @@
+{
+  "e2e": "E2E-baseline.yaml",
+  "rates": [100,1000,5000,10000,50000,100000,200000,500000,1000000,1200000],
+  "pilot": {"warm":1,"seconds":2,"guard":1,"repeat":1},
+  "formal": {"warm":5,"seconds":15,"guard":2,"repeat":3},
+  "confirm": {"warm":5,"seconds":60,"guard":2,"repeat":1},
+  "budget_us": [[10,50],[50,100],[100,250],[500,1000]],
+  "burst_sizes": [100,1000,10000],
+  "refine_step": 50000
+}
