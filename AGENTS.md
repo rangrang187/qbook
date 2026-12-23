@@ -130,7 +130,7 @@ Catch2 v3、fkYAML、spdlog、libzmq 4.3.5 与 cppzmq 4.10.0 同样保留固定�
 当前开发容器在 `/usr` 提供 Ubuntu 24.04 amd64 Arrow/Parquet 26.0.0-1，
 链接真实 `Arrow::arrow_shared`、`Parquet::parquet_shared`，保持 26.0.0 EXACT，配置时不下载。
 CMake 不再自动选择 `.deps`，不注入其绝对 RPATH 或修改 `LD_LIBRARY_PATH`。
-`.devcontainer/devcontainer.json` 使用 `cpp-dev:latest`；仓库尚无 Dockerfile 或固定镜像 digest。
+`.devcontainer/devcontainer.json` 使用 `cpp-dev:latest`；`.devcontainer/Dockerfile` 扩展该基础镜像并提供 perf，基础镜像没有固定 digest。
 容器扩展清单包含 LLVM clangd；根 `.clangd` 读取 `build/debug/compile_commands.json`。
 首次使用或清理 build 后需重新执行 CMake 配置生成数据库，编辑器索引不要求完整编译。
 历史包锁文件与恢复脚本继续保留，它们不能单独复现整个容器。
