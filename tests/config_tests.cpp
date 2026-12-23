@@ -79,6 +79,7 @@ void CheckDefaults(const qbook::Config& config) {
   CHECK(config.out_dir == "data_out");
   CHECK(config.batch_rows == 1024);
   CHECK_FALSE(config.writer.column_encoding);
+  CHECK_FALSE(config.writer.spin);
   CHECK(config.metrics_endpoint == "tcp://127.0.0.1:5556");
   CHECK(config.sample_period == 100ms);
 }

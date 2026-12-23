@@ -98,6 +98,8 @@ void ApplyField(Config& config, std::string_view field, const fkyaml::node& valu
     config.l2 = Boolean(value, field);
   } else if (field == "writer_column_encoding") {
     config.writer.column_encoding = Boolean(value, field);
+  } else if (field == "writer_spin") {
+    config.writer.spin = Boolean(value, field);
   } else if (field == "feed_queue_capacity") {
     config.feed_queue_capacity = PositiveInteger<std::size_t>(value, field);
   } else if (field == "snapshot_period") {

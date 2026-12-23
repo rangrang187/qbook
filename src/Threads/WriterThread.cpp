@@ -11,6 +11,7 @@
 
 #include <spdlog/spdlog.h>
 #include <chrono>
+#include <immintrin.h>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
@@ -91,6 +92,8 @@ void WriterThread::Run(Metrics& metrics, std::stop_token stop, const RunControl&
       Close();
       spdlog::info("Writer 已排空并正常关闭：{}", run_dir_.string());
       return;
+    } else if (options_.spin) {
+      _mm_pause();
     } else {
       std::this_thread::sleep_for(kIdlePause);
     }

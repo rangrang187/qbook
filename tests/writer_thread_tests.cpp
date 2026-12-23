@@ -94,7 +94,8 @@ TEST_CASE("Writer drains all five record types and counts only successful additi
   REQUIRE(queue.try_push(qlib::record{expected.cancels[0]}));
   REQUIRE(queue.try_push(qlib::record{expected.levels[0]}));
   REQUIRE(queue.try_push(qlib::record{book}));
-  WriterThread writer(queue, temporary.path(), 3);
+  const bool spin = GENERATE(false, true);
+  WriterThread writer(queue, temporary.path(), 3, WriterOptions{.spin = spin});
   std::atomic<bool> done{false};
   std::jthread worker;
   ThreadCleanup cleanup(control, {&worker});
