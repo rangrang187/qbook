@@ -8,6 +8,6 @@
 
 接着运行 `bash benchmarks/writer_study/codec_reproduce.sh`。序列号和时间戳几乎不重复，每批都为它们创建字典会额外耗费 CPU。先用同一批订单逐列试验，再用真实服务检查收益能否保留下来。V9 指这里选出的订单编码方案，加上前台自旋和单批后台写入。这里的 V9 是实验编号。
 
-最后用 `bash benchmarks/writer_study/next_reproduce.sh --service` 比较撤单和成交的列编码、前后台能交接几批以及什么时候提前交批。新环境从这一命令开始即可，先确保 results/benchmarks 目录存在。省略 --service 的完整回放还需要 next_codec.py 中指定的两份历史积压样本，这些本机原始数据没有上传。用 `bash benchmarks/writer_study/next_reproduce.sh --redraw 结果目录` 可以从带逐轮归档的原目录核验并重绘。
+最后用 `bash benchmarks/writer_study/next_reproduce.sh --service` 比较撤单和成交的列编码、前后台能交接几批以及什么时候提前交批。新环境从这一命令开始即可。脚本会创建结果目录的父目录，如果本次结果目录已经存在则停止，避免覆盖。省略 --service 的完整回放还需要 next_codec.py 中指定的两份历史积压样本，这些本机原始数据没有上传。用 `bash benchmarks/writer_study/next_reproduce.sh --redraw 结果目录` 可以从带逐轮归档的原目录核验并重绘。
 
 读图时建议把 00 的统计总览和 19 的逐轮比较放在一起。平均写入更快，仍可能有少数批次停顿到足以让队列塞满。11 和 20 分别展示两次长测，21 只在有足够细粒度的队满证据时生成。各版本里的 K 表示已交出、还没处理完的批次数上限，包含正在写的那一批。K 为 0 沿用原来的单批机制，K 为 1 用新机制做单批对照，K 为 2 或 4 仍然只有一个后台线程。

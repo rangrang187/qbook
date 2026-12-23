@@ -10,3 +10,12 @@ out_dir: "data_out"
 batch_rows: 1024
 metrics_endpoint: "tcp://127.0.0.1:5556"
 sample_period: 100
+
+# 以下是候选功能的示例值。所有功能默认关闭，按需取消注释后重启。
+# writer_column_encoding: true
+# writer_async: true
+# writer_spin: true
+# 交批时限从本批第一行起算。0 表示等满批或正常关闭。
+# trade_flush_ms: 10
+# cancel_flush_ms: 0
+# order_flush_ms: 0

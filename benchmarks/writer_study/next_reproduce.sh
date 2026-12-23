@@ -26,6 +26,7 @@ if [[ ${1:-} == --redraw ]]; then
     test -d "$QW_RESULTS/trials"
 else
     export QW_RESULTS=${QW_RESULTS:-"$PWD/results/benchmarks/writer-next-$(date -u +%Y%m%dT%H%M%SZ)"}
+    mkdir -p "$(dirname "$QW_RESULTS")"
     mkdir "$QW_RESULTS"
     mkdir "$QW_RESULTS/checks"
     opts=()

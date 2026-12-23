@@ -221,7 +221,7 @@ classDiagram
 | 接纳事件 | FeedQueue 中的 variant。 | Book 取出后仅用 const 引用应用，再复制/移动为原始记录；不携带可用的远端指针。 |
 | 当前挂单 | 对应 Orderbook 的 hive。 | 数量与链接可变；被移除前解除索引和价位引用，地址随后不可再用。 |
 | 快照 | Book 根据一致状态生成的值。 | 经 RecordQueue 交给 Writer，独立于后续订单状态。 |
-| 写入批次 | ParquetWriter 的各 Sink。 | 达到批量或显式 Close 时写出；错误后不自动重试同一批次，防止不明状态下重复写入。 |
+| 写入批次 | ParquetWriter 的各 Sink。 | 达到批量、可选时限或显式 Close 时交批。错误后不自动重试同一批次，防止不明状态下重复写入。 |
 | 共享指标 | 主线程在 RunService 创建的 Metrics。 | 每项单写者，后续 MetricsThread 仅读；所有线程结束后释放。 |
 | 输出文件 | 每次运行排他创建的目录。 | 正常关闭后供分析；不自动恢复为订单簿，不自动按日期删除。 |
 
@@ -245,7 +245,7 @@ classDiagram
 
 **3. 模块核心设计思路。** 文件配置转成强类型 Config；main 组装并启动工作线程；普通停止使用各 `std::jthread` 的 stop_token，致命失败使用独立的 RunControl 故障标志。二者分开，否则一个全局停止位会让 Writer 在 Book 排空前提前退出。
 
-**4. 内部类与组件的划分及其理由。** Config 只存参数，LoadConfig/ValidateConfig 是配套自由函数；RunControl 只保存首个致命故障，不做通用调度框架；main/RunService 负责组装与 join。Feed 标准模式接收检查超时为 100 ms，低延迟模式使用非阻塞轮询，Book 空队列使用 PAUSE 轮询，Writer 空队列休眠 100 µs，满队列退避 50 µs。接收方式由 receive_mode 选择，各等待时长仍为内部常量。
+**4. 内部类与组件的划分及其理由。** Config 只存参数，LoadConfig/ValidateConfig 是配套自由函数；RunControl 只保存首个致命故障，不做通用调度框架；main/RunService 负责组装与 join。Feed 标准模式接收检查超时为 100 ms，低延迟模式使用非阻塞轮询，Book 空队列使用 PAUSE 轮询，Writer 空队列默认休眠 100 µs，也可选择 PAUSE，满队列退避 50 µs。接收方式由 receive_mode 选择，各等待时长仍为内部常量。
 
 **5. 模块对外接口。** `Config LoadConfig(const std::filesystem::path&)`、`void ValidateConfig(const Config&)`、`int RunService(const Config&)`；程序无业务命令行参数，从仓库根目录的 `config/config.yaml` 读取配置。主进程返回 0 表示正常结束，非零表示启动或运行失败。
 
@@ -275,12 +275,13 @@ classDiagram
 | record_queue_capacity | `std::size_t`，16384 | RecordQueue 的最小请求容量。 |
 | out_dir | `std::filesystem::path`，`data_out` | Writer 排他创建本次运行目录的父目录。 |
 | batch_rows | `std::int64_t`，1024 | Arrow/Parquet 每类记录的批量大小。 |
+| writer | `WriterOptions`，全部关闭 | 持久化的列编码、空闲轮询、单批后台写入和三种交批时限。 |
 | metrics_endpoint | `std::string`，`tcp://127.0.0.1:5556` | Metrics 绑定；远程访问须显式配置。 |
 | sample_period | `std::chrono::milliseconds`，100 | 指标发布目标周期。 |
 
 **6. 数据容器、索引的技术选型与取舍。** 固定字段结构比通用字符串 map 更容易检查类型和发现拼写错误；代价是新增配置项需同步字段、解析和文档。YAML 沿用 fkYAML 头文件解析；不自行编写复杂配置语言。
 
-**YAML 文件表示。** 使用上表十个同名 snake_case 平坦键，两个周期均为整数毫秒。
+**YAML 文件表示。** 原有十个键保持不变。Config.writer 映射到六个可选的平坦键。writer_column_encoding、writer_spin、writer_async 均为布尔值，默认 false。order_flush_ms、cancel_flush_ms、trade_flush_ms 均为非负整数毫秒，须能转换为单调时钟周期，默认 0 表示不提前交批。
 允许部分键和空映射 `{}`，缺项保留默认。根必须是单个映射文档，键必须为字符串；
 空文档、多个文档、未知键、重复键及显式 null 均拒绝。
 字符串、布尔与整数严格区分，容量 `"3"`、`3.0`、`l2: 0` 等不作隐式转换。
@@ -825,7 +826,7 @@ assert(first.qty == 10 * qlib::qty_scale);
 
 **2. 模块职责、边界及其理由。** `WriterThread` 负责取记录和决定何时结束，`ParquetWriter` 负责字段、批次和文件。这一分离让线程退出逻辑不必了解 Arrow 的列构建器，也让文件测试不必启动完整行情服务。模块不重建订单簿，不转换价格倍率，不判断交易规则。
 
-**3. 模块核心设计思路。** 一个写入执行线程按队列顺序消费 `qlib::record`，将订单、成交、撤单、L2 更新、快照分别交给五个文件写入对象。每类数据独立积累到 `batch_rows` 后写一个批次；正常关闭时把剩余行写完。采用 Parquet 的 ZSTD 压缩并保存 Arrow schema，使快照中的定长列表类型可以恢复。
+**3. 模块核心设计思路。** 一个写入执行线程按队列顺序消费 `qlib::record`，将订单、成交、撤单、L2 更新、快照分别交给五个文件写入对象。每类数据独立积累到 `batch_rows` 后交批。订单、撤单和成交可以分别提前交批。正常关闭时把剩余行写完。采用 Parquet 的 ZSTD 压缩并保存 Arrow schema，使快照中的定长列表类型可以恢复。
 
 **4. 内部类与组件的划分及其理由。** `WriterThread` 是工作类，组织持续消费；`ParquetWriter` 是资源与格式封装类；其私有 `Sink` 只是一个文件所需的 schema、列缓冲和 writer 的集合，不单独扩展成公共框架。新增记录类型需要增加对应 schema、追加函数、分发分支和文件测试。
 
@@ -839,7 +840,7 @@ assert(first.qty == 10 * qlib::qty_scale);
 
 **1. 类的用途与职责。** 持续把队列记录交给文件写入器，在队列暂空时短暂等待，在正常停止时处理尾部记录并关闭输出。
 
-**2. 为什么需要这个类？** 消费循环、停止条件和记录类型分发是一套长期运行流程。将它们放在这里，可以让 `main` 仅负责组装和线程生命周期，也让 `ParquetWriter` 保持普通同步对象。
+**2. 为什么需要这个类？** 消费循环、停止条件和记录类型分发是一套长期运行流程。将它们放在这里，可以让 `main` 仅负责组装和线程生命周期，也让批写线程的管理留在 `ParquetWriter` 内部。
 
 **3. 类与其他类的关系及其设计理由。** 借用 `RecordQueue`；在本线程中创建和独占 `ParquetWriter`；借用 `Metrics` 和只读的 `RunControl`。队列及共享控制对象由入口持有，生命周期覆盖所有线程。
 
@@ -853,7 +854,7 @@ assert(first.qty == 10 * qlib::qty_scale);
 | `out_root_` | `std::filesystem::path` | 配置给出的输出根目录。 |
 | `run_dir_` | `std::filesystem::path` | `Open()` 排他创建的本次运行目录；日志公布实际路径。 |
 | `batch_rows_` | `std::int64_t` | 各类型写入批量，构造时验证为正。 |
-| `writer_` | `std::unique_ptr<ParquetWriter>` | 延迟到工作线程打开文件，保证所有文件操作属于同一执行线程。 |
+| `writer_` | `std::unique_ptr<ParquetWriter>` | 由 Writer 打开和关闭文件。启用后台模式时，写完整批次的操作交给专用线程。 |
 | `started_` | `bool` | 防止同一实例重复调用 `Run()`；仅由拥有它的线程访问。 |
 
 **6. 数据容器、索引的技术选型与取舍。** 不在本类增加第二个记录容器。`RecordQueue` 已承担有界排队，`ParquetWriter` 已承担按列缓冲；再加无限列表会隐藏背压并增加内存。私有输出路径与指针不需要哈希索引。
@@ -866,7 +867,7 @@ assert(first.qty == 10 * qlib::qty_scale);
 class WriterThread {
 public:
   WriterThread(RecordQueue& in, std::filesystem::path out_root,
-               std::int64_t batch_rows);
+               std::int64_t batch_rows, WriterOptions options = {});
   ~WriterThread() noexcept;
   void Run(Metrics& metrics, std::stop_token stop,
            const RunControl& control);
@@ -886,13 +887,13 @@ private:
 | `Close` | 已创建 writer，可重复调用。 | 首次成功调用保存尾批次并关闭所有文件；成功后的重复调用无操作。 | 失败必须传播，不能写成正常停止成功。只由 Writer 线程调用，不和消费并发。 |
 | 析构函数 | 所有使用本对象的线程已结束；`writer_` 已由 Run 清空，或从未创建。 | 释放空指针和路径资源，不再执行文件操作。 | `noexcept`；文件的失败清理已在 Writer 线程完成，不以实例析构替代正常保存验收。 |
 
-**9. 类的关键算法与行为流程。** 每次 `try_pop()` 成功后只调用一次 `Consume`。队列空且未停止时可沿用参考项目的短暂休眠作为初始策略；初始空队列等待为命名策略常量 100 μs，不为本版增加新的配置项，也不宣称这已经是最优低延迟方案。普通停止分支只有在 `control.Failed()==false` 时排空；若排空过程中出现故障，立即停止继续消费。不得在错误后重投已经取出的记录，因为批次可能部分写入，盲目重试会造成重复。
+**9. 类的关键算法与行为流程。** 每次 `try_pop()` 成功后只调用一次 `Consume`。队列空且未停止时检查后台异常，然后默认休眠 100 μs，开启 writer_spin 则执行 PAUSE 后再试。启用时限时，从每批第一行追加完成起算，每 16 轮循环以及休眠前检查，优先提交最早到期的文件。交批可能等待上一批完成。直接调用 ParquetWriter 不启动计时线程，提前交批由 WriterThread 驱动。普通停止分支只有在 `control.Failed()==false` 时排空；若排空过程中出现故障，立即停止继续消费。不得在错误后重投已经取出的记录，因为批次可能部分写入，盲目重试会造成重复。
 
 输出使用 `out_root/run-<候选标识>/`，候选标识可以由高精度时间、进程标识和递增尝试编号组成，但唯一性由排他 `create_directory` 的成功结果保证，不能只相信时间戳。目录已存在就换候选值，其他文件系统错误则失败。这个规则修正参考项目仅用秒级时间命名可能碰撞的问题；不是要增加数据库或全局命名服务。
 
 实现使用原生时钟 tick、pid 和最多 128 次候选尝试。同名普通文件属于错误，已有目录可以换下一个候选；成功目录保存在 Writer 的 run_dir_，仅在所属线程或 join 后访问。每个 Parquet 文件使用 `O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC` 排他打开，Arrow 成功接管 fd 后局部 RAII 才解除所有权。
 
-**10. 类的技术选型、替代方案与设计取舍。** 单独 Writer 线程可把文件操作与订单更新分开，代价是排队、一次变体转交以及写入滞后。直接在 Book 线程写文件更简单，但会把磁盘停顿带入业务处理；多写入线程能提高某些负载的吞吐，却会增加顺序、文件所有权和停止协调成本，本版不采用。
+**10. 类的技术选型、替代方案与设计取舍。** 单独 Writer 线程可把文件操作与订单更新分开，代价是排队、一次变体转交以及写入滞后。直接在 Book 线程写文件更简单，但会把磁盘停顿带入业务处理；候选版允许前台整理新行时由一个后台线程写上一批，同时最多只有一批交给后台。
 
 **11. 创建、初始化与销毁。** 主线程在 RunService 中先创建队列和阶段对象，再启动 Writer 工作线程；文件在该线程的 `Open` 中建立。Run 在调用 Open 前建立清理守卫；正常路径先显式 Close，随后在 Writer 线程中 reset writer_，失败路径也在该线程中 reset，只做不抛异常的资源清理，不重试失败批次，不覆盖原始错误。正常停止顺序是 Book 完成、请求 Writer 停止、Writer 排空并关闭、主线程等待 `join`。实例销毁发生在最后，此时 writer_ 为空，不依赖主线程析构完成业务保存。
 
@@ -931,6 +932,7 @@ class ParquetWriter {
 public:
   ParquetWriter(const std::filesystem::path& run_dir,
                 std::int64_t batch_rows);
+  ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows, WriterOptions options);
   ~ParquetWriter() noexcept;
   ParquetWriter(const ParquetWriter&) = delete;
   ParquetWriter& operator=(const ParquetWriter&) = delete;
@@ -958,7 +960,7 @@ private:
 | `Reserve` | 新批次，正批量，列表容量乘法已检查不溢出。 | 每列预留下一批所需空间，列表子列预留 `batch_rows * D` 个值。 | 分配失败传播；预留不保证实际触盘时无错误。仅此后可以使用对应容量内的 `UnsafeAppend`。 |
 | `Append*` | 对应 schema 与已预留容量；同一行未被部分追加。 | 按固定列顺序追加字段，不增加 `rows`；由 Add 完整成功后 Commit。 | 使用前置容量避免逐字段重复扩容；任何 Arrow 失败都禁止继续本批，不尝试拼补半行。 |
 | `Commit` | 各列刚完成同一新行。 | 增加 `rows`；达到批量上限就 Flush。 | 错误传播到 Add；不是文件持久化确认接口。 |
-| `Flush` | Open 且 Sink 未失败。 | 空批次无操作；非空批次完成列数组、构造 RecordBatch 并写入，成功后重置行计数及列容量。 | 失败后禁止盲目重试，因为库/文件可能已接受部分工作；对象进入 Failed。写入期间不与 Add 并发。 |
+| `Flush` | Open 且 Sink 未失败。 | 空批次无操作；非空批次完成列数组、构造 RecordBatch 后同步写入，或将不可变表交给后台并换用新缓冲区。 | 失败后禁止盲目重试，因为库/文件可能已接受部分工作；对象进入 Failed。后台只操作封好的表及文件写入器，前台可并行追加新行。 |
 | `Close` | 可用于 Open 或已经成功 Closed 的对象。 | Open 时写尾批次、完成每个文件的结束信息和流关闭；全成功才 Closed。Closed 时无操作。 | 应尽力关闭其他已打开资源并保留首个错误，再抛出；Failed 对象仅清理，不能重新宣称成功。 |
 | 析构函数 | 无其他线程使用。 | 释放剩余文件和内存资源。 | `noexcept`，捕获清理失败，不能在异常展开期间再抛异常；不作为数据完整性的证据。 |
 
@@ -987,9 +989,13 @@ V3 文件格式版本为 1，各标量列、列表列及列表子值均为非空
 | `qbook.order_type` | `0:limit,1:market` |
 | `qbook.order_action` | `0:add,1:modify` |
 
+开启 writer_column_encoding 后，订单、撤单和成交文件采用 ZSTD 等级 -1。序号和两个时间戳用 DELTA_BINARY_PACKED，订单编号用 PLAIN，存在价格的列用 BYTE_STREAM_SPLIT。这些列关闭字典，其他列保持默认。五类文件的字段、顺序、单位和元数据保持不变。
+
+writer_async 打开后，前台等待上一批完成再交出下一张不可变表。单个后台线程通过原子状态接收任务并归还位置。前台在追加、空闲、交批和关闭时检查后台失败。关闭每个文件前先等该文件的最后一批完成，失败清理先回收后台线程再处理文件。Add 成功只能确认追加，不能证明写入成功或断电安全。
+
 每次 Flush 完成 builders，验证 RecordBatch，再通过同一个 FileWriter 的 WriteTable 写入该类型的一批；列级并行关闭。物理 row group 数量由库限制共同决定，不保证每批对应且仅对应一个 row group。错误清理先 Abort 输出流，再释放可能在析构中尝试 Close 的 Parquet writer；应用不重放批次。固定库内部可能执行收尾，失败运行仍整体判失败。
 
-**9. 类的关键算法与行为流程。** 追加一条订单时，先确认 Open，再按 schema 顺序写入 11 个字段，所有列追加成功后增加行数。达到批量上限时将这些列完成为同长度数组并写出，写出成功后准备下一批。正常 Close 对每个 Sink 重复同一 Flush 逻辑，最后关闭 writer 和输出流；任何一步失败都向外报告，不能仅因为部分文件已经关闭就报告整体成功。
+**9. 类的关键算法与行为流程。** 追加一条订单时，先确认 Open，再按 schema 顺序写入 11 个字段，所有列追加成功后增加行数。达到批量上限时将这些列完成为同长度数组并写出，同步写完或交给后台后可继续追加。正常 Close 对每个 Sink 重复同一 Flush 逻辑，最后关闭 writer 和输出流；任何一步失败都向外报告，不能仅因为部分文件已经关闭就报告整体成功。
 
 **10. 类的技术选型、替代方案与设计取舍。** Parquet 适合离线按列分析，也能保留准确整数，代价是批次内存、压缩 CPU 和关闭前不可完整读取。逐条 CSV 更直观但体积和格式校验较弱；数据库支持在线查询但增加服务依赖，本项目没有对应需求。ZSTD 是参考方案的默认压缩选择，实际性能应测量；本版不加入每条记录刷盘或崩溃恢复承诺。
 
@@ -1425,7 +1431,7 @@ declare function evaluateConnection(nowMs: number): ConnectionState;
 | FeedQueue | Feed | Book | 由 qlib SPSC 契约同步；main 在两端结束后销毁。 |
 | RecordQueue | Book | Writer | 同上；正常停止时 Writer 必须晚于 Book 结束。 |
 | 订单簿及其容器 | Book | Book | 无并发访问，不依赖外部大锁。 |
-| ParquetWriter 与 Sink | Writer | Writer | 同一线程组织、追加、关闭；不向其他线程暴露 builder。 |
+| ParquetWriter 与 Sink | Writer | Writer | 前台组织、追加、关闭，后台可独占一批执行 WriteTable。builder 仅由前台访问。 |
 | 一个 Metric | 对应阶段的唯一写线程 | MetricsThread | relaxed 原子 load/store；不承载业务数据的发布关系。 |
 | RunControl.failed_ | 任意工作线程 | 工作线程、main | 原子标志；诊断 payload 只在所有线程 join 后由 main 读取。 |
 | ZMQ context/socket | 所属 Run 线程 | 同一 Run 线程 | 在线程内创建、使用、销毁；main 通过停止请求，不直接调用它们。 |
