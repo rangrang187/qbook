@@ -81,6 +81,7 @@ void CheckDefaults(const qbook::Config& config) {
   CHECK_FALSE(config.writer.column_encoding);
   CHECK_FALSE(config.writer.spin);
   CHECK_FALSE(config.writer.background);
+  CHECK_FALSE(config.writer.Timed());
   CHECK(config.metrics_endpoint == "tcp://127.0.0.1:5556");
   CHECK(config.sample_period == 100ms);
 }
@@ -339,4 +340,23 @@ TEST_CASE("Writer column encoding is opt-in and strictly boolean", "[config][wri
   CHECK(qbook::LoadConfig(files.Write("writer_column_encoding: true")).writer.column_encoding);
   REQUIRE_THROWS_WITH(qbook::LoadConfig(files.Write("writer_column_encoding: 1")),
                       ContainsSubstring("writer_column_encoding"));
+}
+
+TEST_CASE("Writer accepts per-file flush periods without changing Feed", "[config][writer]") {
+  ConfigFiles files;
+  const auto config = qbook::LoadConfig(files.Write(
+      "writer_spin: true\nwriter_async: true\nwriter_column_encoding: true\n"
+      "trade_flush_ms: 10\norder_flush_ms: 0\ncancel_flush_ms: 25\n"));
+  REQUIRE(config.receive_mode == qbook::ReceiveMode::Standard);
+  CHECK(config.writer.background);
+  CHECK(config.writer.spin);
+  CHECK(config.writer.column_encoding);
+  CHECK(config.writer.trade_flush == 10ms);
+  CHECK(config.writer.order_flush == 0ms);
+  CHECK(config.writer.cancel_flush == 25ms);
+  for (const auto* bad : {"writer_spin: 1", "writer_async: 'true'", "trade_flush_ms: -1",
+                          "order_flush_ms: null", "cancel_flush_ms: 9223372036854775807"}) {
+    CAPTURE(bad);
+    REQUIRE_THROWS_AS(qbook::LoadConfig(files.Write(bad)), std::invalid_argument);
+  }
 }

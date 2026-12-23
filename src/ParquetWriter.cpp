@@ -4,6 +4,7 @@
 #endif
 
 #include "PipelineTypes.h"
+#include "ConfigChecks.h"
 #include "detail/OutputStreams.h"
 
 #include <arrow/api.h>
@@ -91,6 +92,8 @@ struct ParquetWriter::Sink {
   std::unique_ptr<parquet::arrow::FileWriter> writer;
   std::int64_t batch_rows = 0;
   std::int64_t rows = 0;
+  std::chrono::steady_clock::time_point opened{};
+  std::chrono::steady_clock::duration max_age{};
 
   ~Sink() noexcept { Cleanup(); }
   void Cleanup() noexcept {
@@ -188,9 +191,19 @@ ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t 
   CheckCapacity(batch_rows);
   if (!arrow::util::Codec::IsAvailable(arrow::Compression::ZSTD))
     throw std::runtime_error("Parquet / Open: ZSTD 不可用");
+  auto period = [](std::chrono::milliseconds ms, std::string_view name) {
+    return ms.count() ? detail::CheckedSteadyPeriod(ms, name)
+                      : std::chrono::steady_clock::duration::zero();
+  };
+  const auto order_age = period(options_.order_flush, "order_flush_ms");
+  const auto cancel_age = period(options_.cancel_flush, "cancel_flush_ms");
+  const auto trade_age = period(options_.trade_flush, "trade_flush_ms");
   orders_ = OpenOrders(run_dir / "orders.parquet", batch_rows, output_factory);
   trades_ = OpenTrades(run_dir / "trades.parquet", batch_rows, output_factory);
   cancels_ = OpenCancels(run_dir / "cancels.parquet", batch_rows, output_factory);
+  orders_->max_age = order_age;
+  cancels_->max_age = cancel_age;
+  trades_->max_age = trade_age;
   levels_ = OpenLevels(run_dir / "levels.parquet", batch_rows, output_factory);
   books_ = OpenBooks(run_dir / "books.parquet", batch_rows, output_factory);
   if (options_.background) background_ = std::make_unique<Background>();
@@ -324,8 +337,35 @@ void ParquetWriter::Reserve(Sink& sink) {
 }
 void ParquetWriter::Commit(Sink& sink) {
   if (sink.rows >= sink.batch_rows) throw std::logic_error(sink.file + " / Commit: 批次已满");
+  if (sink.rows == 0 && sink.max_age.count()) sink.opened = std::chrono::steady_clock::now();
   if (++sink.rows == sink.batch_rows) Flush(sink);
 }
+void ParquetWriter::FlushDue() {
+  RequireOpen();
+  try {
+    for (;;) {
+      const auto now = std::chrono::steady_clock::now();
+      Sink* oldest = nullptr;
+      std::chrono::steady_clock::duration overdue{};
+      for (auto* current : {orders_.get(), cancels_.get(), trades_.get()}) {
+        if (!current->rows || !current->max_age.count()) continue;
+        const auto age = now - current->opened;
+        if (age < current->max_age) continue;
+        if (!oldest || age - current->max_age > overdue) {
+          oldest = current;
+          overdue = age - current->max_age;
+        }
+      }
+      if (!oldest) return;
+      // 交批可能等待后台归还位置，返回后重新判断其他文件是否到期。
+      Flush(*oldest);
+    }
+  } catch (...) {
+    state_ = State::Failed;
+    throw;
+  }
+}
+
 void ParquetWriter::Flush(Sink& sink) {
   if (sink.rows == 0) return;
   if (background_) background_->Wait();

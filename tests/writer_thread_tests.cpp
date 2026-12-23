@@ -306,3 +306,34 @@ TEST_CASE("Writer surfaces an asynchronous write failure even after input stops"
     return op.operation == StreamOperation::Write && op.thread != owner;
   }));
 }
+
+TEST_CASE("Writer submits a lone trade while idle and still drains the remaining order", "[writer][timer]") {
+  const bool background = GENERATE(false, true);
+  const bool spin = GENERATE(false, true);
+  TempDirectory temporary;
+  RecordQueue queue(2);
+  Metrics metrics;
+  RunControl control;
+  ExpectedRun expected;
+  expected.orders = {MakeOrder(1, qlib::side::buy, 100, 3)};
+  expected.trades = {MakeTrade(1, 0, 2)};
+  auto probe = std::make_shared<StreamProbe>();
+  detail::WriterHooks hooks{MakeOutputFactory(probe, {.file = "trades.parquet"}),
+      [&](const qlib::record&) { probe->armed.store(true); }};
+  auto writer = WriterThreadInspector::Create(queue, temporary.path(), 1024, hooks,
+      WriterOptions{.column_encoding = true, .spin = spin, .background = background, .trade_flush = 5ms});
+  REQUIRE(queue.try_push(qlib::record{expected.orders.front()}));
+  REQUIRE(queue.try_push(qlib::record{expected.trades.front()}));
+  std::atomic<bool> done{false};
+  std::jthread worker;
+  ThreadCleanup cleanup(control, {&worker});
+  const auto start = std::chrono::steady_clock::now();
+  worker = Launch("writer", control, [&](auto stop) { writer->Run(metrics, stop, control); }, &done);
+  // 没有下一条行情，也还没有发出停止请求。小批成交必须已经开始输出。
+  WaitUntil([&] { return probe->entered.load(); }, control, ScenarioDeadline());
+  REQUIRE(std::chrono::steady_clock::now() - start >= 5ms);
+  Finish(worker, done, control);
+  cleanup.Dismiss();
+  REQUIRE_FALSE(control.Failed());
+  CheckExpectedFiles(ReadRunDirectory(WriterThreadInspector::Directory(*writer), 1), expected);
+}

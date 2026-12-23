@@ -23,7 +23,7 @@ class ParquetWriter {
 public:
   // run_dir 由调用者独占取得；批量须为可表示的正数，同名文件导致失败。
   ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows);
-  // 可显式选择候选路径；省略选项时仍使用原来的编码。
+  // 手动调用不创建定时器，提前交批由 WriterThread 的循环驱动。
   ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows,
                 WriterOptions options);
   ~ParquetWriter() noexcept;
@@ -63,6 +63,7 @@ private:
   void Flush(Sink&);
   static void WriteBatch(Sink&, const std::shared_ptr<arrow::Table>&, std::int64_t);
   void PollBackground();
+  void FlushDue();
   void RequireOpen() const;
   void Cleanup() noexcept;
 

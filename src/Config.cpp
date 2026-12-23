@@ -82,6 +82,11 @@ std::string ReadFile(const std::filesystem::path& path) {
   return text;
 }
 
+std::chrono::milliseconds FlushPeriod(const fkyaml::node& value, std::string_view field) {
+  if (value.is_integer() && value.as_int() == 0) return {};
+  return std::chrono::milliseconds(PositiveInteger<std::chrono::milliseconds::rep>(value, field));
+}
+
 bool Boolean(const fkyaml::node& value, std::string_view field) {
   if (!value.is_boolean()) Invalid(field, "应为布尔值");
   return value.as_bool();
@@ -102,6 +107,12 @@ void ApplyField(Config& config, std::string_view field, const fkyaml::node& valu
     config.writer.spin = Boolean(value, field);
   } else if (field == "writer_async") {
     config.writer.background = Boolean(value, field);
+  } else if (field == "order_flush_ms") {
+    config.writer.order_flush = FlushPeriod(value, field);
+  } else if (field == "cancel_flush_ms") {
+    config.writer.cancel_flush = FlushPeriod(value, field);
+  } else if (field == "trade_flush_ms") {
+    config.writer.trade_flush = FlushPeriod(value, field);
   } else if (field == "feed_queue_capacity") {
     config.feed_queue_capacity = PositiveInteger<std::size_t>(value, field);
   } else if (field == "snapshot_period") {
@@ -131,6 +142,12 @@ void ValidateConfig(const Config& config) {
   CheckedQueueCapacity(config.feed_queue_capacity, sizeof(qlib::feed_event), "feed_queue_capacity");
   CheckedQueueCapacity(config.record_queue_capacity, sizeof(qlib::record), "record_queue_capacity");
 
+  auto validate_flush = [](std::chrono::milliseconds ms, std::string_view name) {
+    if (ms.count()) detail::CheckedSteadyPeriod(ms, name);
+  };
+  validate_flush(config.writer.order_flush, "order_flush_ms");
+  validate_flush(config.writer.cancel_flush, "cancel_flush_ms");
+  validate_flush(config.writer.trade_flush, "trade_flush_ms");
   const auto snapshot = detail::CheckedSteadyPeriod(config.snapshot_period, "snapshot_period");
   const auto sample = detail::CheckedSteadyPeriod(config.sample_period, "sample_period");
   const auto now = std::chrono::steady_clock::now();

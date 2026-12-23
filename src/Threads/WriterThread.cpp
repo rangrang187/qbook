@@ -46,7 +46,10 @@ void WriterThread::Open() {
     writer_.reset(new ParquetWriter(run_dir_, batch_rows_, hooks_->output_factory, options_));
   else
     writer_ = std::make_unique<ParquetWriter>(run_dir_, batch_rows_, options_);
-  spdlog::info("writer_opened 输出资源已初始化：{}", run_dir_.string());
+  spdlog::info("writer_opened 输出资源已初始化：{} writer_column_encoding={} writer_spin={} "
+               "writer_async={} order_flush_ms={} cancel_flush_ms={} trade_flush_ms={}",
+               run_dir_.string(), options_.column_encoding, options_.spin, options_.background,
+               options_.order_flush.count(), options_.cancel_flush.count(), options_.trade_flush.count());
 }
 
 void WriterThread::Consume(const qlib::record& record, Metrics& metrics) {
@@ -78,11 +81,14 @@ void WriterThread::Run(Metrics& metrics, std::stop_token stop, const RunControl&
     ~Release() noexcept { writer.reset(); }
   } release{writer_};
   if (control.Failed()) return;
+  const bool timed = options_.Timed();
+  unsigned ticks = 0;
   Open();
   for (;;) {
     if (control.Failed()) return;
     // stop 来自上游 join 之后；在观察停止后再出队，才可确认最后的发布已排空。
     const bool draining = stop.stop_requested();
+    if (timed && (++ticks & 15U) == 0) writer_->FlushDue();
     auto record = record_queue_.try_pop();
     if (record) {
       if (control.Failed()) return;
@@ -99,6 +105,7 @@ void WriterThread::Run(Metrics& metrics, std::stop_token stop, const RunControl&
         _mm_pause();
         continue;
       }
+      if (timed && (ticks & 15U) != 0) writer_->FlushDue();
       std::this_thread::sleep_for(kIdlePause);
     }
   }

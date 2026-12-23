@@ -16,6 +16,12 @@ struct WriterOptions {
   bool column_encoding = false;
   bool spin = false;
   bool background = false;
+  // 从各文件的首条记录起算。零表示只在满批或关闭时提交。
+  std::chrono::milliseconds order_flush{0}, cancel_flush{0}, trade_flush{0};
+
+  bool Timed() const noexcept {
+    return order_flush.count() || cancel_flush.count() || trade_flush.count();
+  }
 };
 
 // 保存启动参数；默认构造只初始化值，加载和验证由配套函数完成。
