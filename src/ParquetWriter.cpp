@@ -12,7 +12,9 @@
 #include <parquet/arrow/writer.h>
 #include <spdlog/spdlog.h>
 
+#include <atomic>
 #include <exception>
+#include <thread>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -116,6 +118,63 @@ struct ParquetWriter::Sink {
   }
 };
 
+// 单批交接。前台独占 builders 和行数，后台只读已封好的 Table 并独占写接口。
+// 发布 Ready 和归还 Idle 时用 release/acquire 传递所有权，失败后不再接收任务。
+struct ParquetWriter::Background {
+  enum class Status { Idle, Ready, Failed, Stop };
+
+  Background() : worker([this] { Run(); }) {}
+  ~Background() noexcept {
+    status.wait(Status::Ready, std::memory_order_acquire);
+    Signal(Status::Stop);
+    worker.join();
+  }
+
+  void CheckFailure() const {
+    if (status.load(std::memory_order_acquire) == Status::Failed)
+      std::rethrow_exception(error);
+  }
+
+  void Wait() const {
+    status.wait(Status::Ready, std::memory_order_acquire);
+    CheckFailure();
+  }
+
+  // 只有前台可以提交，调用者已等待上一批完成。
+  void Submit(Sink& dest, std::shared_ptr<arrow::Table> next) noexcept {
+    sink = &dest;
+    table = std::move(next);
+    Signal(Status::Ready);
+  }
+
+private:
+  void Signal(Status value) noexcept {
+    status.store(value, std::memory_order_release);
+    status.notify_one();
+  }
+
+  void Run() noexcept {
+    try {
+      for (;;) {
+        status.wait(Status::Idle, std::memory_order_acquire);
+        if (status.load(std::memory_order_acquire) == Status::Stop) return;
+        WriteBatch(*sink, table, table->num_rows());
+        table.reset();
+        Signal(Status::Idle);
+      }
+    } catch (...) {
+      error = std::current_exception();
+      Signal(Status::Failed);
+    }
+  }
+
+  Sink* sink = nullptr;
+  std::shared_ptr<arrow::Table> table;
+  std::exception_ptr error;
+  std::atomic<Status> status{Status::Idle};
+  std::thread worker;
+};
+
 ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows)
     : ParquetWriter(run_dir, batch_rows, WriterOptions{}) {}
 
@@ -134,6 +193,7 @@ ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t 
   cancels_ = OpenCancels(run_dir / "cancels.parquet", batch_rows, output_factory);
   levels_ = OpenLevels(run_dir / "levels.parquet", batch_rows, output_factory);
   books_ = OpenBooks(run_dir / "books.parquet", batch_rows, output_factory);
+  if (options_.background) background_ = std::make_unique<Background>();
 }
 ParquetWriter::~ParquetWriter() noexcept = default;
 
@@ -190,6 +250,15 @@ std::unique_ptr<ParquetWriter::Sink> ParquetWriter::OpenBooks(
       List("bid_price"), List("bid_qty"), List("ask_price"), List("ask_qty")}), factory);
 }
 
+void ParquetWriter::PollBackground() {
+  try {
+    background_->CheckFailure();
+  } catch (...) {
+    state_ = State::Failed;
+    throw;
+  }
+}
+
 void ParquetWriter::RequireOpen() const {
   if (state_ != State::Open) throw std::logic_error("ParquetWriter: 当前状态禁止追加");
 }
@@ -197,7 +266,7 @@ void ParquetWriter::RequireOpen() const {
 #define QBOOK_DEFINE_ADD(type, sink, append) \
   void ParquetWriter::Add(const qlib::type& value) { \
     RequireOpen(); \
-    try { append(*sink, value); Commit(*sink); } \
+    try { if (background_) background_->CheckFailure(); append(*sink, value); Commit(*sink); } \
     catch (...) { state_ = State::Failed; throw; } \
   }
 QBOOK_DEFINE_ADD(order, orders_, AppendOrder)
@@ -259,6 +328,7 @@ void ParquetWriter::Commit(Sink& sink) {
 }
 void ParquetWriter::Flush(Sink& sink) {
   if (sink.rows == 0) return;
+  if (background_) background_->Wait();
   const auto rows = sink.rows;
   std::vector<std::shared_ptr<arrow::Array>> arrays;
   arrays.reserve(sink.builders.size());
@@ -267,14 +337,21 @@ void ParquetWriter::Flush(Sink& sink) {
   auto batch = arrow::RecordBatch::Make(sink.schema, rows, std::move(arrays));
   Check(batch->ValidateFull(), sink.file, "RecordBatch validation");
   auto table = Take(arrow::Table::FromRecordBatches({batch}), sink.file, "Table creation");
+  if (!background_) WriteBatch(sink, table, rows);
+  sink.rows = 0;
+  Reserve(sink);
+  if (background_) background_->Submit(sink, std::move(table));
+}
+
+void ParquetWriter::WriteBatch(Sink& sink, const std::shared_ptr<arrow::Table>& table,
+                               std::int64_t rows) {
   Check(sink.writer->WriteTable(*table, rows), sink.file, "WriteTable");
 #ifdef QBOOK_E2E_PROBES
   e2e::BatchWritten(sink.file, rows);
 #endif
-  sink.rows = 0;
-  Reserve(sink);
 }
 void ParquetWriter::Cleanup() noexcept {
+  background_.reset();
   for (auto* sink : {orders_.get(), trades_.get(), cancels_.get(), levels_.get(), books_.get()})
     if (sink) sink->Cleanup();
 }
@@ -285,12 +362,15 @@ void ParquetWriter::Close() {
     throw std::logic_error("ParquetWriter: Failed 状态不能正常关闭");
   }
   try {
+    if (background_) background_->Wait();
     for (auto* sink : {orders_.get(), trades_.get(), cancels_.get(), levels_.get(), books_.get()}) {
       Flush(*sink);
+      if (background_) background_->Wait();
       Check(sink->writer->Close(), sink->file, "FileWriter Close");
       if (!sink->output->closed()) Check(sink->output->Close(), sink->file, "OutputStream Close");
       sink->writer.reset(); sink->output.reset();
     }
+    background_.reset();
     state_ = State::Closed;
   } catch (...) {
     const auto error = std::current_exception();

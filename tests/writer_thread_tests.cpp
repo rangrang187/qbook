@@ -95,7 +95,9 @@ TEST_CASE("Writer drains all five record types and counts only successful additi
   REQUIRE(queue.try_push(qlib::record{expected.levels[0]}));
   REQUIRE(queue.try_push(qlib::record{book}));
   const bool spin = GENERATE(false, true);
-  WriterThread writer(queue, temporary.path(), 3, WriterOptions{.spin = spin});
+  const bool background = GENERATE(false, true);
+  WriterThread writer(queue, temporary.path(), 3,
+                      WriterOptions{.spin = spin, .background = background});
   std::atomic<bool> done{false};
   std::jthread worker;
   ThreadCleanup cleanup(control, {&worker});
@@ -270,4 +272,37 @@ TEST_CASE("concurrent identical directory candidates claim distinct exclusive di
   REQUIRE(directories[0] != directories[1]);
   REQUIRE(std::filesystem::is_directory(directories[0]));
   REQUIRE(std::filesystem::is_directory(directories[1]));
+}
+
+TEST_CASE("Writer surfaces an asynchronous write failure even after input stops", "[writer][failure]") {
+  const bool spin = GENERATE(false, true);
+  TempDirectory temporary;
+  RecordQueue queue(2);
+  Metrics metrics;
+  RunControl control, waiter;
+  auto probe = std::make_shared<StreamProbe>();
+  StreamFaultPlan fault;
+  fault.fail_write = true;
+  fault.partial_write_bytes = 1;
+  detail::WriterHooks hooks{MakeOutputFactory(probe, fault), [&](const qlib::record&) {
+    if (metrics.writer_orders.Read() == 1) probe->armed = true;
+  }};
+  auto writer = WriterThreadInspector::Create(queue, temporary.path(), 2, hooks,
+      WriterOptions{.column_encoding = true, .spin = spin, .background = true});
+  for (int i : {1, 2}) REQUIRE(queue.try_push(qlib::record{MakeOrder(i, qlib::side::buy, 100, 1)}));
+  std::atomic<bool> done{false};
+  std::jthread worker;
+  ThreadCleanup cleanup(control, {&worker});
+  worker = Launch("writer", control, [&](auto stop) { writer->Run(metrics, stop, control); }, &done);
+  const auto owner = worker.get_id();
+  WaitUntil([&] { return done.load(); }, waiter, ScenarioDeadline());
+  worker.join();
+  cleanup.Dismiss();
+  REQUIRE(control.Failed());
+  REQUIRE(probe->failures == 1);
+  REQUIRE(probe->writes_after_abort == 0);
+  REQUIRE(WriterThreadInspector::Released(*writer));
+  REQUIRE(std::any_of(probe->calls.begin(), probe->calls.end(), [&](const auto& op) {
+    return op.operation == StreamOperation::Write && op.thread != owner;
+  }));
 }

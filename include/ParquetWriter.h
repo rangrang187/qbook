@@ -11,13 +11,14 @@
 
 namespace arrow {
 class Schema;
+class Table;
 namespace io { class OutputStream; }
 }
 namespace qbook {
 class WriterThread;
 namespace testing { struct ParquetWriterTestAccess; }
 
-// 由单一线程按类型保存原始字段；显式 Close 成功后才完成五文件保存。
+// 由单一调用线程追加；可选后台线程顺序写入已封好的批次；显式 Close 成功后才完成五文件保存。
 class ParquetWriter {
 public:
   // run_dir 由调用者独占取得；批量须为可表示的正数，同名文件导致失败。
@@ -58,13 +59,18 @@ private:
   static void AppendLevel(Sink&, const qlib::level&);
   static void AppendBook(Sink&, const qlib::book&);
   static void Reserve(Sink&);
-  static void Commit(Sink&);
-  static void Flush(Sink&);
+  void Commit(Sink&);
+  void Flush(Sink&);
+  static void WriteBatch(Sink&, const std::shared_ptr<arrow::Table>&, std::int64_t);
+  void PollBackground();
   void RequireOpen() const;
   void Cleanup() noexcept;
 
   WriterOptions options_;
   std::unique_ptr<Sink> orders_, trades_, cancels_, levels_, books_;
+  // 析构顺序很重要。先等后台放下正在写的表和文件，再清理各个 Sink。
+  struct Background;
+  std::unique_ptr<Background> background_;
   State state_ = State::Open;
   friend class WriterThread;
   friend struct testing::ParquetWriterTestAccess;

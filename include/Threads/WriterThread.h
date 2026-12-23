@@ -20,7 +20,7 @@ struct ServiceHooks;
 int RunServiceImpl(const Config&, const ServiceHooks*);
 }
 
-// RecordQueue 的唯一消费者；文件始终由调用 Run 的线程打开、追加和释放。
+// RecordQueue 的唯一消费者；Run 线程打开和释放文件。异步模式只交出完成的批次。
 class WriterThread {
 public:
   // 只保存参数；不创建目录或文件。队列须存活到 Run 线程 join。

@@ -15,6 +15,7 @@ enum class ReceiveMode { Standard, LowLatency };
 struct WriterOptions {
   bool column_encoding = false;
   bool spin = false;
+  bool background = false;
 };
 
 // 保存启动参数；默认构造只初始化值，加载和验证由配套函数完成。

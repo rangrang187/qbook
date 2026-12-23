@@ -105,7 +105,7 @@ if(QBOOK_BUILD_PERSISTENCE)
   include(cmake/ArrowDependency.cmake)
   add_library(qbook_storage STATIC src/ParquetWriter.cpp src/detail/OutputStreams.cpp)
   target_include_directories(qbook_storage PUBLIC include PRIVATE src)
-  target_link_libraries(qbook_storage PUBLIC qlib::qlib
+  target_link_libraries(qbook_storage PUBLIC qlib::qlib Threads::Threads
     PRIVATE qbook_arrow_dependencies qbook_logging)
   target_compile_options(qbook_storage PRIVATE -Wall -Wextra -Wpedantic)
 

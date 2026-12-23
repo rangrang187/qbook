@@ -92,9 +92,13 @@ void WriterThread::Run(Metrics& metrics, std::stop_token stop, const RunControl&
       Close();
       spdlog::info("Writer 已排空并正常关闭：{}", run_dir_.string());
       return;
-    } else if (options_.spin) {
-      _mm_pause();
     } else {
+      // 即使不再有新行情，也必须把后台写入失败传给服务。
+      if (options_.background) writer_->PollBackground();
+      if (options_.spin) {
+        _mm_pause();
+        continue;
+      }
       std::this_thread::sleep_for(kIdlePause);
     }
   }
