@@ -23,15 +23,17 @@ constexpr std::size_t kDirectoryAttempts = 128;
 }
 
 WriterThread::WriterThread(RecordQueue& input, std::filesystem::path out_root,
-                           std::int64_t batch_rows)
-    : record_queue_(input), out_root_(std::move(out_root)), batch_rows_(batch_rows) {
+                           std::int64_t batch_rows, WriterOptions options)
+    : record_queue_(input), out_root_(std::move(out_root)), batch_rows_(batch_rows),
+      options_(options) {
   if (out_root_.empty() || batch_rows_ <= 0)
     throw std::invalid_argument("Writer 输出路径须非空，batch_rows 须为正");
 }
 
 WriterThread::WriterThread(RecordQueue& input, std::filesystem::path out_root,
-                           std::int64_t batch_rows, const detail::WriterHooks& hooks)
-    : WriterThread(input, std::move(out_root), batch_rows) { hooks_ = &hooks; }
+                           std::int64_t batch_rows, const detail::WriterHooks& hooks,
+                           WriterOptions options)
+    : WriterThread(input, std::move(out_root), batch_rows, options) { hooks_ = &hooks; }
 
 WriterThread::~WriterThread() noexcept = default;
 
@@ -40,9 +42,9 @@ void WriterThread::Open() {
   const auto seed = std::to_string(tick) + "-" + std::to_string(::getpid());
   run_dir_ = detail::ClaimRunDirectory(out_root_, seed, kDirectoryAttempts);
   if (hooks_ && hooks_->output_factory)
-    writer_.reset(new ParquetWriter(run_dir_, batch_rows_, hooks_->output_factory));
+    writer_.reset(new ParquetWriter(run_dir_, batch_rows_, hooks_->output_factory, options_));
   else
-    writer_ = std::make_unique<ParquetWriter>(run_dir_, batch_rows_);
+    writer_ = std::make_unique<ParquetWriter>(run_dir_, batch_rows_, options_);
   spdlog::info("writer_opened 输出资源已初始化：{}", run_dir_.string());
 }
 

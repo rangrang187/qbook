@@ -82,6 +82,11 @@ std::string ReadFile(const std::filesystem::path& path) {
   return text;
 }
 
+bool Boolean(const fkyaml::node& value, std::string_view field) {
+  if (!value.is_boolean()) Invalid(field, "应为布尔值");
+  return value.as_bool();
+}
+
 void ApplyField(Config& config, std::string_view field, const fkyaml::node& value) {
   if (field == "feed_endpoint") config.feed_endpoint = StringValue(value, field);
   else if (field == "receive_mode") {
@@ -90,8 +95,9 @@ void ApplyField(Config& config, std::string_view field, const fkyaml::node& valu
     else if (mode == "low_latency") config.receive_mode = ReceiveMode::LowLatency;
     else Invalid(field, "应为 standard 或 low_latency");
   } else if (field == "l2") {
-    if (!value.is_boolean()) Invalid(field, "应为布尔值");
-    config.l2 = value.as_bool();
+    config.l2 = Boolean(value, field);
+  } else if (field == "writer_column_encoding") {
+    config.writer.column_encoding = Boolean(value, field);
   } else if (field == "feed_queue_capacity") {
     config.feed_queue_capacity = PositiveInteger<std::size_t>(value, field);
   } else if (field == "snapshot_period") {

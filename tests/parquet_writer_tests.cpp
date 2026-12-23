@@ -7,6 +7,7 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <parquet/arrow/writer.h>
+#include <parquet/file_reader.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -246,4 +247,36 @@ TEST_CASE("Parquet destruction aborts buffers while an outer exception unwinds",
   }(), "outer failure");
   RequireReleased(*probe, 5);
   RequireCleanupOnly(*probe, before);
+}
+
+TEST_CASE("Writer candidate preserves five schemas and applies the requested encodings", "[parquet][writer]") {
+  TempDirectory directory;
+  const auto expected = Samples(37);
+  ParquetWriter writer(directory.path(), 16, WriterOptions{.column_encoding = true});
+  AddSamples(writer, expected);
+  writer.Close();
+  CheckExpectedFiles(ReadRunDirectory(directory.path(), 37), expected);
+  for (const auto* name : {"orders", "cancels", "trades", "levels", "books"}) {
+    const std::string file(name);
+    auto reader = parquet::ParquetFileReader::OpenFile((directory.path() / (file + ".parquet")).string());
+    auto meta = reader->metadata();
+    REQUIRE(meta->num_row_groups() == 3);
+    auto group = meta->RowGroup(0);
+    for (int col = 0; col < group->num_columns(); ++col) {
+      auto chunk = group->ColumnChunk(col);
+      const auto field = meta->schema()->Column(col)->name();
+      CAPTURE(file, field);
+      REQUIRE(chunk->compression() == parquet::Compression::ZSTD);
+      using E = parquet::Encoding;
+      auto code = E::RLE_DICTIONARY;
+      if (file != "levels" && file != "books") {
+        if (field == "event_ns" || field == "recv_ns" || field == "seq") code = E::DELTA_BINARY_PACKED;
+        if (field.ends_with("order_id")) code = E::PLAIN;
+        if (field == "price") code = E::BYTE_STREAM_SPLIT;
+      }
+      REQUIRE(chunk->has_dictionary_page() == (code == E::RLE_DICTIONARY));
+      const auto& codes = chunk->encodings();
+      REQUIRE(std::find(codes.begin(), codes.end(), code) != codes.end());
+    }
+  }
 }

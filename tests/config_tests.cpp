@@ -78,6 +78,7 @@ void CheckDefaults(const qbook::Config& config) {
   CHECK(config.record_queue_capacity == 16384);
   CHECK(config.out_dir == "data_out");
   CHECK(config.batch_rows == 1024);
+  CHECK_FALSE(config.writer.column_encoding);
   CHECK(config.metrics_endpoint == "tcp://127.0.0.1:5556");
   CHECK(config.sample_period == 100ms);
 }
@@ -329,4 +330,11 @@ TEST_CASE("config batch rows reject scalar and list byte overflow", "[config]") 
   CHECK_NOTHROW(qbook::ValidateConfig(config));
   ++config.batch_rows;
   CHECK_THROWS_WITH(qbook::ValidateConfig(config), ContainsSubstring("batch_rows"));
+}
+
+TEST_CASE("Writer column encoding is opt-in and strictly boolean", "[config][writer]") {
+  ConfigFiles files;
+  CHECK(qbook::LoadConfig(files.Write("writer_column_encoding: true")).writer.column_encoding);
+  REQUIRE_THROWS_WITH(qbook::LoadConfig(files.Write("writer_column_encoding: 1")),
+                      ContainsSubstring("writer_column_encoding"));
 }

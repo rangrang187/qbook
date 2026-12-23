@@ -198,9 +198,10 @@ int detail::RunServiceImpl(const Config& config, const ServiceHooks* hooks) {
     std::unique_ptr<WriterThread> writer;
     if (hooks && hooks->writer_hooks) {
       writer.reset(new WriterThread(record_queue, config.out_dir, config.batch_rows,
-                                     *hooks->writer_hooks));
+                                     *hooks->writer_hooks, config.writer));
     } else {
-      writer = std::make_unique<WriterThread>(record_queue, config.out_dir, config.batch_rows);
+      writer = std::make_unique<WriterThread>(record_queue, config.out_dir, config.batch_rows,
+                                               config.writer);
     }
     MetricsThread monitor(config.metrics_endpoint, config.sample_period);
     Stage metrics_stage, writer_stage, book_stage, feed_stage;

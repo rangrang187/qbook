@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Config.h"
+
 #include "PipelineTypes.h"
 
 #include <filesystem>
@@ -22,7 +24,8 @@ int RunServiceImpl(const Config&, const ServiceHooks*);
 class WriterThread {
 public:
   // 只保存参数；不创建目录或文件。队列须存活到 Run 线程 join。
-  WriterThread(RecordQueue& input, std::filesystem::path out_root, std::int64_t batch_rows);
+  WriterThread(RecordQueue& input, std::filesystem::path out_root, std::int64_t batch_rows,
+               WriterOptions options = {});
   ~WriterThread() noexcept;
   WriterThread(const WriterThread&) = delete;
   WriterThread& operator=(const WriterThread&) = delete;
@@ -33,7 +36,8 @@ public:
 
 private:
   WriterThread(RecordQueue& input, std::filesystem::path out_root,
-               std::int64_t batch_rows, const detail::WriterHooks& hooks);
+               std::int64_t batch_rows, const detail::WriterHooks& hooks,
+               WriterOptions options = {});
   void Open();
   void Consume(const qlib::record& record, Metrics& metrics);
   void Close();
@@ -41,6 +45,7 @@ private:
   RecordQueue& record_queue_;
   std::filesystem::path out_root_, run_dir_;
   std::int64_t batch_rows_;
+  WriterOptions options_;
   std::unique_ptr<ParquetWriter> writer_;
   bool started_ = false;
   const detail::WriterHooks* hooks_ = nullptr;

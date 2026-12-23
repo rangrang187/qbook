@@ -33,6 +33,25 @@ T Take(arrow::Result<T> result, const std::string& file, const char* operation) 
 void CleanupDiagnostic(const std::string& file, std::string_view message) noexcept {
   try { spdlog::error("{} / resource cleanup: {}", file, message); } catch (...) {}
 }
+// 只调整物理编码。低基数列仍用字典，L2 和快照沿用原策略。
+void ConfigureColumns(parquet::WriterProperties::Builder& properties, std::string_view file) {
+  if (file != "orders.parquet" && file != "cancels.parquet" && file != "trades.parquet") return;
+  using Encoding = parquet::Encoding;
+  auto set = [&](const char* column, Encoding::type encoding) {
+    properties.disable_dictionary(column)->encoding(column, encoding);
+  };
+  properties.compression_level(-1);
+  for (const auto* column : {"seq", "event_ns", "recv_ns"})
+    set(column, Encoding::DELTA_BINARY_PACKED);
+  if (file == "trades.parquet") {
+    set("buy_order_id", Encoding::PLAIN);
+    set("sell_order_id", Encoding::PLAIN);
+  } else {
+    set("order_id", Encoding::PLAIN);
+  }
+  if (file != "cancels.parquet") set("price", Encoding::BYTE_STREAM_SPLIT);
+}
+
 void CheckCapacity(std::int64_t batch_rows) {
   constexpr auto depth = qlib::snapshot_depth;
   static_assert(depth > 0);
@@ -98,10 +117,15 @@ struct ParquetWriter::Sink {
 };
 
 ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows)
-    : ParquetWriter(run_dir, batch_rows, detail::OpenExclusiveOutput) {}
+    : ParquetWriter(run_dir, batch_rows, WriterOptions{}) {}
 
 ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows,
-                             const Factory& output_factory) {
+                             WriterOptions options)
+    : ParquetWriter(run_dir, batch_rows, detail::OpenExclusiveOutput, options) {}
+
+ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t batch_rows,
+                             const Factory& output_factory, WriterOptions options)
+    : options_(options) {
   CheckCapacity(batch_rows);
   if (!arrow::util::Codec::IsAvailable(arrow::Compression::ZSTD))
     throw std::runtime_error("Parquet / Open: ZSTD 不可用");
@@ -130,6 +154,7 @@ std::unique_ptr<ParquetWriter::Sink> ParquetWriter::OpenSink(
   if (!sink->output) throw std::runtime_error(sink->file + " / Open: 输出流为空");
   parquet::WriterProperties::Builder properties;
   properties.compression(parquet::Compression::ZSTD);
+  if (options_.column_encoding) ConfigureColumns(properties, sink->file);
   parquet::ArrowWriterProperties::Builder arrow_properties;
   arrow_properties.store_schema()->set_use_threads(false);
   sink->writer = Take(parquet::arrow::FileWriter::Open(*sink->schema, arrow::default_memory_pool(),
