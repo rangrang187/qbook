@@ -126,18 +126,26 @@ T Number(const char* input) {
   return value;
 }
 
-void CheckReleased(const qbook::testing::StreamProbe& probe) {
+void CheckReleased(const qbook::testing::StreamProbe& probe, bool background, bool expect_batch) {
   if (probe.overflow) throw std::runtime_error("流调用轨迹超过上限");
   std::size_t opened = 0, destroyed = 0;
   const auto coordinator = std::this_thread::get_id();
-  std::optional<std::thread::id> owner;
+  std::optional<std::thread::id> owner, worker;
   for (const auto& call : probe.calls) {
     if (call.thread == coordinator) throw std::runtime_error("文件操作发生在协调线程");
     if (!owner) owner = call.thread;
-    if (*owner != call.thread) throw std::runtime_error("文件操作跨越多个所属线程");
+    // Writer 打开流并写文件头，收回最后一批后写文件尾并关闭。
+    // 仅 WriteTable 内的 Write 可以交给同一个后台线程。
+    if (*owner != call.thread) {
+      if (!background || call.operation != qbook::testing::StreamOperation::Write)
+        throw std::runtime_error("文件操作违反 Writer 线程所有权");
+      if (!worker) worker = call.thread;
+      if (*worker != call.thread) throw std::runtime_error("多个后台线程操作文件");
+    }
     if (call.operation == qbook::testing::StreamOperation::Open) ++opened;
     if (call.operation == qbook::testing::StreamOperation::Destroy) ++destroyed;
   }
+  if (background && expect_batch && !worker) throw std::runtime_error("未观察到后台批写");
   if (opened != destroyed) throw std::runtime_error("服务返回时文件流尚未释放");
 }
 }  // namespace
@@ -275,7 +283,7 @@ int main(int argc, char** argv) {
     };
     const int result = qbook::detail::RunServiceImpl(config, &hooks);
     signals.CheckRestored();
-    CheckReleased(*probe);
+    CheckReleased(*probe, config.writer.background, mode == "goal" && result == 0);
     if (fail_before >= 0) {
       if (started != fail_before || result == 0) throw std::runtime_error("部分启动故障没有实际发生");
       spdlog::info("driver_cleanup_verified started={}", started);

@@ -10,3 +10,13 @@ out_dir: "data_out"
 batch_rows: 1024
 metrics_endpoint: "tcp://127.0.0.1:5556"
 sample_period: 100
+
+# Writer F 方案。五类文件合计最多四批在途，含后台正在写的一批。
+writer_column_encoding: true
+writer_async: true
+writer_spin: true
+writer_max_inflight_batches: 4
+# 从各批第一条记录开始计时，满批或到期即尝试提交。0 表示仅满批或正常关闭。
+trade_flush_ms: 10
+cancel_flush_ms: 10
+order_flush_ms: 10

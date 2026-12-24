@@ -15,6 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "build/release/qbook_e2e_bench"
 CONFIG = ROOT / "benchmarks/config/E2E-baseline.yaml"
+PRODUCTION = ROOT / "config/config.yaml"
 
 
 def proc(base):
@@ -57,7 +58,7 @@ def sample(d, pub, worker):
 
 def run(d, plan, rate, mode, *, observer=None, child_env=None):
     d.mkdir()
-    shutil.copyfile(ROOT / "config/config.yaml", d / "production.yaml")
+    shutil.copyfile(PRODUCTION, d / "production.yaml")
     args = [
         str(rate),
         str(plan["warm"]),
@@ -226,7 +227,7 @@ def main():
         ROOT / "benchmarks/e2e_bench.cpp",
         *sorted((ROOT / "scripts").glob("*e2e*.py")),
         CONFIG,
-        ROOT / "config/config.yaml",
+        PRODUCTION,
         BIN,
         cache,
     ]

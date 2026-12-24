@@ -79,7 +79,7 @@ python3 scripts/plot-e2e-benchmarks.py "$r" "$r/analysis.json" --output "$r/plot
 每个阶段的 environment.json 保存命令、CPU、内核、亲和性和哈希，changes.patch 保留本地跟踪文件的差异，仅在本机留存。每轮目录命名为“速率-重复编号-模式”，含生产配置副本、日志、trial.json 和五个 Parquet 文件。CHECKED 表示运行与数据检查结束，实验有效性另看分析 JSON。
 
 * 关联键为全局 seq。预置的 100000 条初始订单参与文件写入和正确性验证，不纳入时延。二进制数组下标 i 对应 seq = 100001 + i。计划发送时刻是 origin + floor(i × 10⁹ / rate)，同机 CLOCK_MONOTONIC 纳秒。协议 event_ns 是合成交易所时间，recv_ns 使用系统时间，不参与测量相减。
-* send.bin 每条两个小端有符号 64 位数，分别是 send 开始与返回。add.bin 每条一个小端无符号 64 位数，高两位 0、1、2 分别表示订单、成交、撤单，低 62 位为 Writer 添加完成时间。按各文件内的行序展开 batches.csv，再跳过 orders 的 100000 行初态。先关联全部事件，再截取测量窗。满批触发者在 Add 内部执行 WriteTable，允许其批次时间早于 Add 返回。两种延迟都从实际 send 开始算，scheduled_us 另计发送迟到。WriteTable 返回不保证断电持久性。
+* send.bin 每条两个小端有符号 64 位数，分别是 send 开始与返回。add.bin 每条一个小端无符号 64 位数，高两位 0、1、2 分别表示订单、成交、撤单，低 62 位为 Writer 添加完成时间。按各文件内的行序展开 batches.csv，再跳过 orders 的 100000 行初态。先关联全部事件，再截取测量窗。同步模式的满批触发者在 Add 内部执行 WriteTable，异步模式由后台按顺序写入。定时交批可使中间行组不足 1024 行，分析器按 service.csv 的三项时限逐文件检查，旧记录仍按满批规则校验。两种延迟都从实际 send 开始算，scheduled_us 另计发送迟到。WriteTable 返回不保证断电持久性。
 * metrics.csv 约每 100 ms 从原子指标估算 decoded−book 和 book−added。差值含在途事件、排除快照，偶尔可能为负。另查 sent−added 了解网络侧在途压力。资源脚本每约 500 ms 采 /proc 和块设备计数，统计时只选起止均位于测量窗口的区间。CPU 100% 表示一个逻辑 CPU。进程写入归账与设备实际写入分别展示，共享设备及页缓存会影响短窗口。
 * service.csv 包含停止、各阶段 join、Close、返回时间和导出检查耗时。shutdown_ms 从观察停止到返回扣除单独计量的检查耗时，drain_ms 为最后 Send 返回后等待最后 Add 的时间，下限 0。对照的 cpu_ns_per_event 为初态追平到全部 Add 被协调线程观察到的进程 CPU 时间除以预热、测量和保护总事件数，不包含发送器 CPU。total_s 含协调线程约 10 ms 轮询误差，不可当作单条延迟。
 * compression.csv 的比率为 Parquet 列块编码后未压缩字节除以压缩字节。实际磁盘预算使用 bytes 列，加二进制时序、校验和日志，另留余量。在线生成缓冲为 65536 帧，时间戳按轮预分配。离线读回复用 V5，整轮 Arrow 表会驻留内存。最高档正式实验的内存峰值仍须留出余量。

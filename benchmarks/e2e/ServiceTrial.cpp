@@ -134,7 +134,11 @@ void Run(const Trial &t) {
   ValidateConfig(c);
   if (t.Timed()) {
     trace.added.resize(t.Count());
-    trace.batches.reserve((kInitial + t.Count()) / c.batch_rows + 4096);
+    // 低速时同一文件可多次提前交批。按服务期限预留空间，避免热路径扩容。
+    Ns slots = (kInitial + t.Count()) / c.batch_rows + 4096;
+    for (auto age : {c.writer.order_flush, c.writer.cancel_flush, c.writer.trade_flush})
+      if (age.count()) slots += (t.warm + t.seconds + t.guard + 35) * 1000 / age.count();
+    trace.batches.reserve(slots);
   }
   trace.samples.reserve(4096);
   detail::WriterHooks writer;
@@ -176,13 +180,15 @@ void Run(const Trial &t) {
   auto out = Output("service.csv");
   out << "wall_start,wall_end,last_add,stop,feed_join,book_join,writer_join,"
          "metrics_join,close_start,close_end,joined,returned,inspection_ns,cpu_"
-         "ns\n"
+         "ns,order_flush_ms,trade_flush_ms,cancel_flush_ms\n"
       << start << ',' << Wall() << ',' << trace.last_add;
   for (auto t0 : trace.lifecycle)
     out << ',' << t0;
   out << ',' << trace.begin_close << ',' << trace.end_close << ','
       << trace.joined << ',' << returned << ','
-      << trace.inspected - trace.joined << ',' << cpu_end - cpu_start << '\n';
+      << trace.inspected - trace.joined << ',' << cpu_end - cpu_start << ','
+      << c.writer.order_flush.count() << ',' << c.writer.trade_flush.count() << ','
+      << c.writer.cancel_flush.count() << '\n';
   out.close();
   auto samples = Output("metrics.csv");
   samples << "time,feed,decoded,dropped,book,added,snapshots\n";

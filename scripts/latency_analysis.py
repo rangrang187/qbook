@@ -123,7 +123,7 @@ def analyze(d):
         (recv >= send[:, 0]).all() and (book >= recv).all() and (added >= book).all(),
         "跨线程时序异常",
     )
-    batch = old.completion_times(encoded >> 62, old.rows(d / "batches.csv"), 100000)
+    batch = old.completion_times(encoded >> 62, old.rows(d / "batches.csv"), 100000, service=service)
     check((batch >= book).all(), "批次早于更新")
     market = book[window] - recv[window]
     st["market"] = stats(market)

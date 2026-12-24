@@ -2,6 +2,8 @@
 
 Qbook 是一个用 C++23 写的行情采集服务。假设有人以 100 元挂了 500 股买单，随后撤掉 200 股，Qbook 会更新这个品种的订单簿，保留两次变化的原始记录，并定期保存盘口快照。成交信息来自外部行情，服务本身不撮合订单。
 
+这个分支在 v0.6.0 上加入了 **Writer 候选方案**。仓库中的配置已开启 F 方案，前台收集记录时，后台依次写入最多四批已交接的表。旧配置省略新增参数时仍沿用原来的行为。建议先读[一条成交为什么要等一百毫秒](docs/benchmarks/writer-candidate/README.md)，再看[实验复现方法](benchmarks/writer_study/README.md)。
+
 当前版本 **v0.6.0** 可以选择标准或低延迟接收。两种模式使用同一份程序，修改 [receive_mode](config/config.yaml) 后重启即可。想了解为什么要保留两种模式，可以看[从第一张订单到低延迟接收的版本故事](CHANGELOG.md)。如果更关心性能，[两次延迟实验](docs/benchmarks/v0.6.0/README.md)提供了每轮的数字、图表和重绘脚本。
 
 在同机每秒 10 万条模拟行情的短测中，从实际发送到订单簿更新完成，标准模式平均用了 16.615 微秒，低延迟模式用了 9.819 微秒。代价是接收进程的 CPU 使用率从 193.4% 升到了 309.3%。这些数值取自各组三轮的中位数，不能据此推断跨服务器延迟或高负载上限。
@@ -160,7 +162,7 @@ Arrow/Parquet 的运行时依赖由容器系统库解析。项目自行构建的
 
 ## 配置
 
-[示例 YAML](config/config.yaml) 使用十个平坦键；两个周期单位均为整数毫秒。
+[分支配置](config/config.yaml) 已开启 Writer F 方案，Feed 保留 standard。下表列出省略配置项时使用的默认值，所有周期和等待时限均为整数毫秒。
 
 | 键 | 默认值 |
 |---|---|
@@ -174,6 +176,19 @@ Arrow/Parquet 的运行时依赖由容器系统库解析。项目自行构建的
 | `batch_rows` | `1024` |
 | `metrics_endpoint` | `"tcp://127.0.0.1:5556"` |
 | `sample_period` | `100` |
+| `writer_column_encoding` | `false` |
+| `writer_spin` | `false` |
+| `writer_async` | `false` |
+| `writer_max_inflight_batches` | `1` |
+| `order_flush_ms`、`cancel_flush_ms`、`trade_flush_ms` | 各为 `0` |
+
+F 同时开启 `writer_column_encoding`、`writer_async` 和 `writer_spin`。订单、撤单和成交按列编码，使用快速 ZSTD，三类文件分别设置 10 毫秒交批时限。Writer 空闲时仍会轮询，可能多占用接近一个逻辑 CPU。
+
+`writer_max_inflight_batches` 可选 1、2 或 4。F 用 4，五个文件共用这四个位置。假设后台正在写订单，前台最多还能交出三批，然后可以继续收集新记录。等到要交第五批时，如果第一批还没写完，前台就会等。加大容量会多占用内存，遇到长时间的磁盘阻塞仍会积压。选择 2 或 4 时必须同时开启 `writer_async`。
+
+某类数据很久才凑满一批时，可以单独设定交批时限。例如 `trade_flush_ms: 10` 让 Writer 从这一批第一条成交开始计时，约 10 毫秒后即使没满也尝试交批。满批或正常关闭会提前交批。检查周期、线程调度和上一批写入都可能造成额外等待，无法保证 10 毫秒内完成写入。设为 0 关闭定时交批。L2 和快照仍按满批或正常关闭提交。
+
+修改配置后重启，在 `writer_opened` 日志核对实际选项。只想切回 E 时，把三项交批时限都设为 0。省略全部七个 Writer 键就能恢复同步写入。切回 v0.6.0 时请移除或注释掉新键，旧版会拒绝未知配置。
 
 `receive_mode: standard` 使用阻塞接收，兼容省略此项的旧配置。需要优先降低延迟时改成 `receive_mode: low_latency` 并重启服务。
 Feed 和它的 ZeroMQ I/O 线程会持续轮询，即使没有行情也可能额外占用约两个逻辑 CPU。两种模式均保留 Book 的 PAUSE 自旋。
@@ -298,7 +313,7 @@ connecting、live、stalled、offline 分别表示无首样本、持续收样本
 - [Protocol.h](include/Protocol.h) 提供 `DecodeFrame`、`ValidateEvent` 和明确的拒绝结果；按空帧、标签、长度、模式、字段顺序校验，独立样本见 [协议 fixtures](tests/fixtures/protocol/README.md)。
 - [FeedThread.h](include/Threads/FeedThread.h) 在 `Run` 线程持有 SUB/context；区分收到消息、有效解码和成功入队，只有成功入队表示接纳，multipart 整体拒绝。
 - [BookThread.h](include/Threads/BookThread.h) 独占多品种订单簿；应用或业务忽略后均转交原事件，按单调时钟输出已知品种快照。Feed Queue 为空时，Book 线程使用 x86 PAUSE 持续轮询，空闲时也可能占用接近一个逻辑 CPU。
-- [ParquetWriter.h](include/ParquetWriter.h) 同步保存五类记录；调用者必须显式 `Close()`，失败后不可追加或重试批次，析构只释放资源。
+- [ParquetWriter.h](include/ParquetWriter.h) 默认同步保存五类记录，异步时由一个后台线程顺序写入。调用者必须显式 `Close()`，失败后不可追加或重试批次，析构只释放资源。
 - [WriterThread.h](include/Threads/WriterThread.h) 在所属线程取得独占目录、消费记录并关闭文件；成功 Add 后才更新 Writer 指标。
 - [Service.cpp](src/Service.cpp) 实现 `RunService` 的线程装配、信号与停止协调；`Runtime.cpp` 保持轻量故障控制，不依赖 Arrow/ZMQ。
 - [Config.h](include/Config.h) 提供默认参数、`LoadConfig` 和 `ValidateConfig`，公共头不传播 YAML 类型。

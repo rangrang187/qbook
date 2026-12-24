@@ -78,6 +78,11 @@ void CheckDefaults(const qbook::Config& config) {
   CHECK(config.record_queue_capacity == 16384);
   CHECK(config.out_dir == "data_out");
   CHECK(config.batch_rows == 1024);
+  CHECK_FALSE(config.writer.column_encoding);
+  CHECK_FALSE(config.writer.spin);
+  CHECK_FALSE(config.writer.background);
+  CHECK(config.writer.max_inflight_batches == 1);
+  CHECK_FALSE(config.writer.Timed());
   CHECK(config.metrics_endpoint == "tcp://127.0.0.1:5556");
   CHECK(config.sample_period == 100ms);
 }
@@ -100,11 +105,35 @@ TEST_CASE("config missing file warns and returns validated defaults", "[config]"
   CHECK_FALSE(std::filesystem::exists(missing));
 }
 
-TEST_CASE("config repository example loads documented defaults", "[config]") {
+TEST_CASE("config repository example selects Writer F without changing Feed", "[config]") {
   const auto example = std::filesystem::path(__FILE__).parent_path().parent_path() /
                        "config/config.yaml";
   REQUIRE(std::filesystem::is_regular_file(example));
-  CheckDefaults(qbook::LoadConfig(example));
+  auto config = qbook::LoadConfig(example);
+  CHECK(config.writer.column_encoding);
+  CHECK(config.writer.spin);
+  CHECK(config.writer.background);
+  CHECK(config.writer.max_inflight_batches == 4);
+  CHECK(config.writer.trade_flush == 10ms);
+  CHECK(config.writer.cancel_flush == 10ms);
+  CHECK(config.writer.order_flush == 10ms);
+  config.writer = {};
+  CheckDefaults(config);
+}
+
+TEST_CASE("Writer limits pending batches only in asynchronous mode", "[config][writer]") {
+  ConfigFiles files;
+  CHECK(qbook::LoadConfig(files.Write("writer_async: true")).writer.max_inflight_batches == 1);
+  for (int k : {1, 2, 4}) {
+    const auto text = "writer_max_inflight_batches: " + std::to_string(k) + "\nwriter_async: true";
+    CHECK(qbook::LoadConfig(files.Write(text)).writer.max_inflight_batches == std::size_t(k));
+  }
+  for (const auto* value : {"0", "-1", "3", "8", "true", "'4'"}) {
+    const auto text = std::string("writer_async: true\nwriter_max_inflight_batches: ") + value;
+    REQUIRE_THROWS_WITH(qbook::LoadConfig(files.Write(text)), ContainsSubstring("writer_max_inflight_batches"));
+  }
+  REQUIRE_THROWS_WITH(qbook::LoadConfig(files.Write("writer_max_inflight_batches: 4")),
+                      ContainsSubstring("writer_async"));
 }
 
 TEST_CASE("receive mode accepts only documented names and keeps legacy settings", "[config]") {
@@ -329,4 +358,30 @@ TEST_CASE("config batch rows reject scalar and list byte overflow", "[config]") 
   CHECK_NOTHROW(qbook::ValidateConfig(config));
   ++config.batch_rows;
   CHECK_THROWS_WITH(qbook::ValidateConfig(config), ContainsSubstring("batch_rows"));
+}
+
+TEST_CASE("Writer column encoding is opt-in and strictly boolean", "[config][writer]") {
+  ConfigFiles files;
+  CHECK(qbook::LoadConfig(files.Write("writer_column_encoding: true")).writer.column_encoding);
+  REQUIRE_THROWS_WITH(qbook::LoadConfig(files.Write("writer_column_encoding: 1")),
+                      ContainsSubstring("writer_column_encoding"));
+}
+
+TEST_CASE("Writer accepts per-file flush periods without changing Feed", "[config][writer]") {
+  ConfigFiles files;
+  const auto config = qbook::LoadConfig(files.Write(
+      "writer_spin: true\nwriter_async: true\nwriter_column_encoding: true\n"
+      "trade_flush_ms: 10\norder_flush_ms: 0\ncancel_flush_ms: 25\n"));
+  REQUIRE(config.receive_mode == qbook::ReceiveMode::Standard);
+  CHECK(config.writer.background);
+  CHECK(config.writer.spin);
+  CHECK(config.writer.column_encoding);
+  CHECK(config.writer.trade_flush == 10ms);
+  CHECK(config.writer.order_flush == 0ms);
+  CHECK(config.writer.cancel_flush == 25ms);
+  for (const auto* bad : {"writer_spin: 1", "writer_async: 'true'", "trade_flush_ms: -1",
+                          "order_flush_ms: null", "cancel_flush_ms: 9223372036854775807"}) {
+    CAPTURE(bad);
+    REQUIRE_THROWS_AS(qbook::LoadConfig(files.Write(bad)), std::invalid_argument);
+  }
 }
