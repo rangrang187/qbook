@@ -19,6 +19,9 @@ struct WriterOptions {
   // 从各文件的首条记录起算。零表示只在满批或关闭时提交。
   std::chrono::milliseconds order_flush{0}, cancel_flush{0}, trade_flush{0};
 
+  // 五类文件共用的未完成批次数上限，包含正在写入的一批。
+  std::size_t max_inflight_batches = 1;
+
   bool Timed() const noexcept {
     return order_flush.count() || cancel_flush.count() || trade_flush.count();
   }

@@ -107,6 +107,8 @@ void ApplyField(Config& config, std::string_view field, const fkyaml::node& valu
     config.writer.spin = Boolean(value, field);
   } else if (field == "writer_async") {
     config.writer.background = Boolean(value, field);
+  } else if (field == "writer_max_inflight_batches") {
+    config.writer.max_inflight_batches = PositiveInteger<std::size_t>(value, field);
   } else if (field == "order_flush_ms") {
     config.writer.order_flush = FlushPeriod(value, field);
   } else if (field == "cancel_flush_ms") {
@@ -142,6 +144,7 @@ void ValidateConfig(const Config& config) {
   CheckedQueueCapacity(config.feed_queue_capacity, sizeof(qlib::feed_event), "feed_queue_capacity");
   CheckedQueueCapacity(config.record_queue_capacity, sizeof(qlib::record), "record_queue_capacity");
 
+  detail::CheckWriterBatches(config.writer.background, config.writer.max_inflight_batches);
   auto validate_flush = [](std::chrono::milliseconds ms, std::string_view name) {
     if (ms.count()) detail::CheckedSteadyPeriod(ms, name);
   };

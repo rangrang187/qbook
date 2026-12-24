@@ -11,6 +11,8 @@ spec = importlib.util.spec_from_file_location(
 )
 e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e)
+# 历史对照独立选择 Writer 策略，不能叠加正式配置中的后台线程和计时。
+e.PRODUCTION = Path(__file__).with_name("baseline.yaml")
 e.BIN = build / "study/study"
 sample = e.sample
 

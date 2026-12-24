@@ -252,9 +252,10 @@ TEST_CASE("Parquet destruction aborts buffers while an outer exception unwinds",
 TEST_CASE("Writer candidate preserves five schemas and applies the requested encodings", "[parquet][writer]") {
   TempDirectory directory;
   const auto expected = Samples(37);
-  const bool background = GENERATE(false, true);
+  const auto k = GENERATE(0u, 1u, 2u, 4u);
   ParquetWriter writer(directory.path(), 16,
-                       WriterOptions{.column_encoding = true, .background = background});
+                       WriterOptions{.column_encoding = true, .background = k != 0,
+                                     .max_inflight_batches = k ? k : 1});
   AddSamples(writer, expected);
   writer.Close();
   CheckExpectedFiles(ReadRunDirectory(directory.path(), 37), expected);

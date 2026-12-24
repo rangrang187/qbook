@@ -17,4 +17,4 @@ set -euo pipefail
     sha256sum "$QW_FONT"
 } > "$QW_RESULTS/environment.txt"
 sha256sum benchmarks/writer_study/*.{py,h,inc,sh,cpp} src/{ParquetWriter.cpp,Threads/*.cpp} \
-    benchmarks/e2e/MarketGenerator.{cpp,h} config/config.yaml > "$QW_RESULTS/sources.sha256"
+    benchmarks/e2e/MarketGenerator.{cpp,h} benchmarks/writer_study/baseline.yaml > "$QW_RESULTS/sources.sha256"

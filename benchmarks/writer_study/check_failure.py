@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parents[2]
 BIN = Path(os.environ["QW_BUILD"]).resolve() / "study/study"
 RESULTS = Path(os.environ["QW_RESULTS"]).resolve()
 ARGS = ("20000", "0", "1", "0", "C")
@@ -35,7 +34,7 @@ def rows(path):
 
 
 def check(d, kind):
-    config = (ROOT / "config/config.yaml").read_text()
+    config = Path(__file__).with_name("baseline.yaml").read_text()
     (d / "production.yaml").write_text(
         config.replace("receive_mode: standard", "receive_mode: low_latency")
     )

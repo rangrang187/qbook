@@ -31,7 +31,7 @@ def transform(src: str) -> str:
     # 共用真实的 WriteBatch 和成功回调，只替换交接，避免启用两套后台。
     src = _once(
         src,
-        "  if (options_.background) background_ = std::make_unique<Background>();",
+        "  if (options_.background) background_ = std::make_unique<Background>(options_.max_inflight_batches);",
         "  study_ = Study::Create();",
     )
     src = _once(
@@ -53,7 +53,7 @@ def transform(src: str) -> str:
     )
     src = _once(
         src,
-        "  if (background_) background_->Wait();\n  const auto rows = sink.rows;",
+        "  if (background_) background_->WaitForSlot();\n  const auto rows = sink.rows;",
         "  if (study_) study_->Drain();\n  const auto rows = sink.rows;",
     )
     impl = Path(__file__).with_name("parallel.inc").read_text(encoding="utf-8")

@@ -91,7 +91,7 @@ def service(src):
     src = '#include "next_probe.h"\n' + src
     src = _once(
         src,
-        "    trace.batches.reserve((kInitial + t.Count()) / c.batch_rows + 4096);",
+        "    trace.batches.reserve(slots);",
         """    trace.batches.reserve(200000);
     if (nextprobe::detail) nextprobe::events.resize(t.Count());""",
     )

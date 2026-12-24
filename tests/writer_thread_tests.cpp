@@ -337,3 +337,56 @@ TEST_CASE("Writer submits a lone trade while idle and still drains the remaining
   REQUIRE_FALSE(control.Failed());
   CheckExpectedFiles(ReadRunDirectory(WriterThreadInspector::Directory(*writer), 1), expected);
 }
+
+TEST_CASE("Writer counts the active write in its limit and wakes on success or failure",
+          "[writer][handoff]") {
+  const auto capacity = GENERATE(1u, 2u, 4u);
+  const bool fail = GENERATE(false, true);
+  TempDirectory temporary;
+  RecordQueue queue(32);
+  Metrics metrics;
+  RunControl control, waiter;
+  ExpectedRun expected;
+  for (int i = 1; i <= 25; ++i) {
+    expected.orders.push_back(MakeOrder(i, qlib::side::buy, 100, i));
+    REQUIRE(queue.try_push(qlib::record{expected.orders.back()}));
+  }
+  auto probe = std::make_shared<StreamProbe>();
+  StreamFaultPlan fault;
+  fault.pause_write = true;
+  fault.fail_write = fail;
+  fault.control = &control;
+  detail::WriterHooks hooks{MakeOutputFactory(probe, fault), [&](const qlib::record&) {
+    if (metrics.writer_orders.Read() == 1) probe->armed = true;
+  }};
+  auto writer = WriterThreadInspector::Create(queue, temporary.path(), 2, hooks,
+      WriterOptions{.column_encoding = true, .spin = true, .background = true,
+                    .max_inflight_batches = capacity});
+  std::atomic<bool> done{false};
+  std::jthread worker;
+  ThreadCleanup cleanup(control, {&worker});
+  worker = Launch("writer", control, [&](auto stop) { writer->Run(metrics, stop, control); }, &done);
+  // 第一批被卡在文件流中，前台还能交出 K-1 批，再收下一批的第一条。
+  const auto limit = 2 * capacity + 1;
+  WaitUntil([&] { return probe->entered && metrics.writer_orders.Read() >= limit; },
+            control, ScenarioDeadline());
+  worker.request_stop();
+  std::this_thread::sleep_for(5ms);
+  REQUIRE(metrics.writer_orders.Read() == limit);
+  REQUIRE_FALSE(done.load());
+  probe->release = true;
+  WaitUntil([&] { return done.load(); }, waiter, ScenarioDeadline());
+  worker.join();
+  cleanup.Dismiss();
+  REQUIRE(control.Failed() == fail);
+  REQUIRE(WriterThreadInspector::Released(*writer));
+  REQUIRE(probe->writes_after_abort == 0);
+  REQUIRE(probe->failures == (fail ? 1 : 0));
+  if (fail) {
+    REQUIRE(metrics.writer_orders.Read() == limit);
+    REQUIRE(std::string(control.Stage()) == "writer");
+  } else {
+    REQUIRE(metrics.writer_orders.Read() == expected.orders.size());
+    CheckExpectedFiles(ReadRunDirectory(WriterThreadInspector::Directory(*writer), 25), expected);
+  }
+}

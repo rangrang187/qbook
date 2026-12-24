@@ -473,7 +473,8 @@ TEST_CASE("real service implementation saves network UC02 before SIGINT and SIGT
   process.WriteConfig("receive_mode: " + receive + "\nfeed_endpoint: '" + endpoint.get() + "'\nsnapshot_period: 10\n"
       "feed_queue_capacity: 2\nrecord_queue_capacity: 2\nbatch_rows: 3\n"
       "metrics_endpoint: 'tcp://127.0.0.1:*'\n" +
-      (candidate ? "writer_async: true\nwriter_spin: true\nwriter_column_encoding: true\ntrade_flush_ms: 1\n" : ""));
+      (candidate ? "writer_async: true\nwriter_spin: true\nwriter_column_encoding: true\n"
+                   "writer_max_inflight_batches: 4\norder_flush_ms: 10\ncancel_flush_ms: 10\ntrade_flush_ms: 10\n" : ""));
   process.Start();
   if (mode == "monitor-goal") {
     process.WaitForOutput("driver_goal_reached", ScenarioDeadline());
@@ -490,6 +491,8 @@ TEST_CASE("real service implementation saves network UC02 before SIGINT and SIGT
   REQUIRE(result.term_signal == 0);
   REQUIRE(result.exit_code == 0);
   REQUIRE(result.output.find("receive_mode=" + receive) != std::string::npos);
+  REQUIRE(result.output.find(candidate ? "writer_max_inflight_batches=4" : "writer_max_inflight_batches=1")
+          != std::string::npos);
   REQUIRE(result.output.find(candidate ? "writer_async=true" : "writer_async=false") != std::string::npos);
   REQUIRE(result.output.find("driver_goal_reached") != std::string::npos);
   if (mode == "monitor-goal") {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <limits>
 #include <ratio>
 #include <stdexcept>
@@ -10,6 +11,13 @@
 #include <utility>
 
 namespace qbook::detail {
+
+inline void CheckWriterBatches(bool background, std::size_t count) {
+  if (count != 1 && count != 2 && count != 4)
+    throw std::invalid_argument("writer_max_inflight_batches: 仅支持 1、2、4");
+  if (!background && count != 1)
+    throw std::invalid_argument("writer_max_inflight_batches: 多批交接需要 writer_async 为 true");
+}
 
 // 按实际时钟比例受检转换正毫秒数，转换溢出时指出配置字段。
 inline std::chrono::steady_clock::duration CheckedSteadyPeriod(

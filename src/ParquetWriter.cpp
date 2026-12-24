@@ -121,60 +121,85 @@ struct ParquetWriter::Sink {
   }
 };
 
-// 单批交接。前台独占 builders 和行数，后台只读已封好的 Table 并独占写接口。
-// 发布 Ready 和归还 Idle 时用 release/acquire 传递所有权，失败后不再接收任务。
+// 前台独占 builders，后台按提交顺序独占文件写入。出队只释放队列位置，
+// 直到 WriteBatch 成功且释放 Table 后，才归还一份在途额度。
 struct ParquetWriter::Background {
-  enum class Status { Idle, Ready, Failed, Stop };
-
-  Background() : worker([this] { Run(); }) {}
+  explicit Background(std::size_t capacity) : pending(capacity), worker([this] { Run(); }) {}
   ~Background() noexcept {
-    status.wait(Status::Ready, std::memory_order_acquire);
-    Signal(Status::Stop);
+    // 失败时后台已停止取新任务。等它放下文件后，才允许销毁 Sink。
+    Await(submitted);
+    published.store(terminal, std::memory_order_release);
+    published.notify_one();
     worker.join();
   }
 
   void CheckFailure() const {
-    if (status.load(std::memory_order_acquire) == Status::Failed)
+    if (completed.load(std::memory_order_acquire) == terminal)
       std::rethrow_exception(error);
   }
 
   void Wait() const {
-    status.wait(Status::Ready, std::memory_order_acquire);
-    CheckFailure();
+    if (!Await(submitted)) std::rethrow_exception(error);
   }
 
-  // 只有前台可以提交，调用者已等待上一批完成。
-  void Submit(Sink& dest, std::shared_ptr<arrow::Table> next) noexcept {
-    sink = &dest;
-    table = std::move(next);
-    Signal(Status::Ready);
+  void WaitForSlot() const {
+    const auto capacity = pending.capacity();
+    if (submitted >= capacity && !Await(submitted - capacity + 1))
+      std::rethrow_exception(error);
+  }
+
+  void Submit(Sink& dest, std::shared_ptr<arrow::Table> next) {
+    CheckFailure();
+    if (submitted == terminal - 1) throw std::overflow_error("Writer 批次编号已用尽");
+    if (!pending.try_push(Pending{&dest, std::move(next)}))
+      throw std::logic_error("Writer 批次交接容量不一致");
+    published.store(++submitted, std::memory_order_release);
+    published.notify_one();
   }
 
 private:
-  void Signal(Status value) noexcept {
-    status.store(value, std::memory_order_release);
-    status.notify_one();
+  struct Pending {
+    Sink* sink;
+    std::shared_ptr<arrow::Table> table;
+  };
+  static constexpr std::size_t terminal = std::numeric_limits<std::size_t>::max();
+
+  bool Await(std::size_t target) const noexcept {
+    for (;;) {
+      const auto done = completed.load(std::memory_order_acquire);
+      if (done == terminal) return false;
+      if (done >= target) return true;
+      completed.wait(done, std::memory_order_acquire);
+    }
   }
 
   void Run() noexcept {
     try {
+      std::size_t done = 0;
       for (;;) {
-        status.wait(Status::Idle, std::memory_order_acquire);
-        if (status.load(std::memory_order_acquire) == Status::Stop) return;
-        WriteBatch(*sink, table, table->num_rows());
-        table.reset();
-        Signal(Status::Idle);
+        published.wait(done, std::memory_order_acquire);
+        if (published.load(std::memory_order_acquire) == terminal) return;
+        {
+          auto item = pending.try_pop();
+          if (!item) throw std::logic_error("Writer 已发布的批次缺失");
+          WriteBatch(*item->sink, item->table, item->table->num_rows());
+        }
+        completed.store(++done, std::memory_order_release);
+        completed.notify_one();
       }
     } catch (...) {
+      // 失败状态与完成计数共用一个等待地址，满队列和 Close 均能被唤醒。
       error = std::current_exception();
-      Signal(Status::Failed);
+      completed.store(terminal, std::memory_order_release);
+      completed.notify_one();
     }
   }
 
-  Sink* sink = nullptr;
-  std::shared_ptr<arrow::Table> table;
+  qlib::single_queue<Pending> pending;
   std::exception_ptr error;
-  std::atomic<Status> status{Status::Idle};
+  alignas(QLIB_CACHE_LINE) std::atomic<std::size_t> published{0};
+  std::size_t submitted = 0;
+  alignas(QLIB_CACHE_LINE) std::atomic<std::size_t> completed{0};
   std::thread worker;
 };
 
@@ -189,6 +214,7 @@ ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t 
                              const Factory& output_factory, WriterOptions options)
     : options_(options) {
   CheckCapacity(batch_rows);
+  detail::CheckWriterBatches(options_.background, options_.max_inflight_batches);
   if (!arrow::util::Codec::IsAvailable(arrow::Compression::ZSTD))
     throw std::runtime_error("Parquet / Open: ZSTD 不可用");
   auto period = [](std::chrono::milliseconds ms, std::string_view name) {
@@ -206,7 +232,7 @@ ParquetWriter::ParquetWriter(const std::filesystem::path& run_dir, std::int64_t 
   trades_->max_age = trade_age;
   levels_ = OpenLevels(run_dir / "levels.parquet", batch_rows, output_factory);
   books_ = OpenBooks(run_dir / "books.parquet", batch_rows, output_factory);
-  if (options_.background) background_ = std::make_unique<Background>();
+  if (options_.background) background_ = std::make_unique<Background>(options_.max_inflight_batches);
 }
 ParquetWriter::~ParquetWriter() noexcept = default;
 
@@ -368,7 +394,7 @@ void ParquetWriter::FlushDue() {
 
 void ParquetWriter::Flush(Sink& sink) {
   if (sink.rows == 0) return;
-  if (background_) background_->Wait();
+  if (background_) background_->WaitForSlot();
   const auto rows = sink.rows;
   std::vector<std::shared_ptr<arrow::Array>> arrays;
   arrays.reserve(sink.builders.size());

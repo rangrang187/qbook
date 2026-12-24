@@ -70,7 +70,7 @@ def archived(d, m):
     return payload
 
 
-def completion_times(tags, batches, initial=INITIAL):
+def completion_times(tags, batches, initial=INITIAL, *, service=None):
     done = np.zeros(len(tags), dtype=np.int64)
     check(tags.max() <= 2, "原始记录类型无效")
     for kind, name in enumerate(("orders", "trades", "cancels")):
@@ -81,7 +81,8 @@ def completion_times(tags, batches, initial=INITIAL):
         selected = tags == kind
         check(
             np.all((lengths > 0) & (lengths <= 1024))
-            and np.all(lengths[:-1] == 1024)
+            and ((service or {}).get(name[:-1] + "_flush_ms", 0) > 0
+                 or np.all(lengths[:-1] == 1024))
             and np.all(np.diff(times) >= 0)
             and int(lengths.sum()) == int(selected.sum()) + skip,
             "批次计数或时间错误 " + name,
@@ -194,7 +195,7 @@ def analyse(d, hz, *, retain_curves=False):
         "跨进程时钟或 Add 顺序错误",
     )
     batches = rows(d / "batches.csv")
-    batch = completion_times(tags, batches)
+    batch = completion_times(tags, batches, service=service)
     check(np.all(batch >= stamps[:, 0]), "批次早于发送")
     check(service["last_add"] == add[-1], "最后一条 Add 不匹配")
     if retain_curves:
